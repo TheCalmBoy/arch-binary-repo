@@ -21,6 +21,7 @@ useradd --create-home builder 2>/dev/null || true
 work=$(mktemp -d "/tmp/build-${pkgbase}.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 cp -a "$source_dir/." "$work/"
+mkdir -p "$work/sources"
 chown -R builder:builder "$work"
 
 dependency_list=$(python - "$work/.SRCINFO" <<'PY'
@@ -45,13 +46,18 @@ PY
 mapfile -t dependencies <<< "$dependency_list"
 if [[ -z "$dependency_list" ]]; then dependencies=(); fi
 if ((${#dependencies[@]})); then
-  retry pacman -S --noconfirm --needed "${dependencies[@]}"
+  if ! retry pacman -S --noconfirm --needed "${dependencies[@]}"; then
+    for dependency in "${dependencies[@]}"; do
+      pacman -S --noconfirm --needed "$dependency" >/dev/null 2>&1 \
+        || echo "::warning::dependency is not available in the configured repositories: $dependency"
+    done
+  fi
 fi
 
 mkdir -p "$output_dir"
 chown -R builder:builder "$output_dir"
-retry runuser -u builder -- bash -c 'cd "$1" && makepkg --cleanbuild --nodeps --noconfirm' _ "$work"
-mapfile -t packages < <(find "$work" -maxdepth 1 -type f -name '*.pkg.tar.zst' -print)
+retry runuser -u builder -- bash -c 'cd "$1" && SRCDEST="$1/sources" makepkg --cleanbuild --nodeps --noconfirm' _ "$work"
+mapfile -t packages < <(find "$work" -maxdepth 1 -type f -name "$pkgbase-*.pkg.tar.zst" -print)
 ((${#packages[@]} > 0)) || { echo "makepkg produced no package" >&2; exit 1; }
 for package in "${packages[@]}"; do cp "$package" "$output_dir/"; done
 python "$GITHUB_WORKSPACE/scripts/validate-package.py" "$pkgbase" --check-dependencies "$output_dir"/*.pkg.tar.zst
