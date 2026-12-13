@@ -37,11 +37,9 @@ def catalog():
             raise ValueError(f"{pkgbase}: source must be 'aur' or 'custom'")
         if source == "aur" and data.get("aur_pkgbase") != pkgbase:
             raise ValueError(f"{pkgbase}: aur_pkgbase must match pkgbase")
-        default_acquisition = "aur-binary" if pkgbase.endswith("-bin") else "aur-source"
-        if source != "aur":
-            default_acquisition = "custom"
+        default_acquisition = "aur-recipe" if source == "aur" else "custom"
         acquisition = data.get("acquisition", default_acquisition)
-        if acquisition not in {"upstream-binary", "aur-binary", "aur-source", "github-source", "custom"}:
+        if acquisition not in {"upstream-binary", "aur-recipe", "aur-binary", "aur-source", "github-source", "custom"}:
             raise ValueError(f"{pkgbase}: unsupported acquisition method {acquisition!r}")
         srcinfo_lines = srcinfo.read_text(encoding="utf-8").splitlines()
         src_pkgbase = next((line.partition("=")[2].strip() for line in srcinfo_lines if line.partition("=")[0].strip() == "pkgbase"), None)

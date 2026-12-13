@@ -2,6 +2,8 @@
 
 This Worker sends one UTC-daily `repository_dispatch` event (`daily-maintenance`) to GitHub Actions. It follows the heartbeat layout used by [proxy-collector](https://github.com/TheCalmBoy/proxy-collector), so routine maintenance does not depend on GitHub's best-effort `schedule:` trigger.
 
+The repository's GitHub Actions workflow automatically deploys this Worker when files under `workers/maintenance-heartbeat/` change on `main`. Configure the repository Actions secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; the workflow can also be started manually from Actions.
+
 ## Configure and deploy
 
 Set these Worker variables/secrets in Cloudflare:

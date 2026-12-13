@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Ask the AI router for a bounded review of one package recipe snapshot."""
+
+import html
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SAFE_NAMES = {"PKGBUILD", ".SRCINFO", "package.toml", "README.md", "install.sh"}
+MAX_FILES = 12
+MAX_FILE_CHARS = 16_000
+MAX_TOTAL_CHARS = 48_000
+
+
+def package_files(pkgbase):
+    folder = ROOT / "packages" / pkgbase
+    files = []
+    total = 0
+    for path in sorted(folder.iterdir()):
+        if not path.is_file() or not safe_name(path.name):
+            continue
+        if path.is_symlink():
+            raise ValueError(f"refusing symlink: {path.name}")
+        content = path.read_text(encoding="utf-8")
+        if len(content) > MAX_FILE_CHARS:
+            raise ValueError(f"file exceeds review limit: {path.name}")
+        total += len(content)
+        files.append({"path": f"packages/{pkgbase}/{path.name}", "content": content})
+    if not files or len(files) > MAX_FILES or total > MAX_TOTAL_CHARS:
+        raise ValueError("package files exceed review limits")
+    if not any(item["path"].endswith("/PKGBUILD") for item in files):
+        raise ValueError("package is missing PKGBUILD")
+    return files
+
+
+def safe_name(name):
+    return name in SAFE_NAMES or name.endswith((".install", ".patch", ".service", ".desktop", ".conf"))
+
+
+def markdown_text(value):
+    return html.escape(str(value)).replace("|", "&#124;").replace("\n", " ").replace("\r", " ")
+
+
+def write_report(path, status, summary, findings=(), details=""):
+    lines = ["## AI recipe review", "", f"**Status:** {status}", "", markdown_text(summary)]
+    if findings:
+        lines += ["", "| Severity | File and line | Finding | Suggested action | Confidence |", "|---|---|---|---|---:|"]
+        for item in findings:
+            location = item["path"] + (f":{item['line']}" if item["line"] is not None else "")
+            lines.append("| " + " | ".join((markdown_text(item["severity"]), markdown_text(location),
+                markdown_text(item["issue"]), markdown_text(item["recommendation"]),
+                f"{item['confidence']:.0%}")) + " |")
+    if details:
+        lines += ["", markdown_text(details)]
+    Path(path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def source_facts(files, changes):
+    if not isinstance(changes, list) or len(changes) > 8:
+        return False
+    if any(not isinstance(item, dict) or not isinstance(item.get("path"), str) or not isinstance(item.get("content"), str)
+           for item in changes):
+        return False
+    proposed = {item["path"]: item["content"] for item in files}
+    proposed.update({item["path"]: item["content"] for item in changes})
+    for filename in ("PKGBUILD", ".SRCINFO"):
+        suffix = "/" + filename
+        original = next((item["content"] for item in files if item["path"].endswith(suffix)), "")
+        updated = next((content for path, content in proposed.items() if path.endswith(suffix)), "")
+        def urls(content):
+            return set(re.findall(r"https?://[^\s\"'<>]+", content))
+        def checksums(content):
+            names = r"md5sums|sha1sums|sha224sums|sha256sums|sha384sums|sha512sums|b2sums"
+            arrays = tuple(re.sub(r"\s+", "", block) for block in re.findall(
+                rf"(?ims)^\s*(?:{names})\s*=\s*\([^)]*\)", content))
+            entries = tuple(re.sub(r"\s+", "", line) for line in re.findall(
+                rf"(?im)^\s*(?:{names})\s*=\s*[^\n]+", content))
+            return arrays, entries
+        if urls(original) != urls(updated) or checksums(original) != checksums(updated):
+            return False
+    return True
+
+
+def valid_findings(findings, files):
+    paths = {item["path"] for item in files}
+    if len(findings) > 12:
+        return False
+    for item in findings:
+        if (not isinstance(item, dict) or item.get("severity") not in {"high", "medium", "low", "info"}
+                or item.get("path") not in paths
+                or not (item.get("line") is None or isinstance(item.get("line"), int) and item["line"] > 0)
+                or not isinstance(item.get("issue"), str) or not item["issue"].strip() or len(item["issue"]) > 600
+                or not isinstance(item.get("recommendation"), str) or not item["recommendation"].strip() or len(item["recommendation"]) > 600
+                or not isinstance(item.get("confidence"), (int, float)) or not 0 <= item["confidence"] <= 1):
+            return False
+    return True
+
+
+def main():
+    if len(sys.argv) != 3:
+        raise SystemExit("usage: request-ai-package-review.py PKGBASE REPORT.md")
+    pkgbase, report_path = sys.argv[1:]
+    if not re.fullmatch(r"[A-Za-z0-9@._+-]{1,64}", pkgbase) or not pkgbase.endswith("-bin"):
+        raise SystemExit("invalid package base")
+    try:
+        files = package_files(pkgbase)
+    except (OSError, UnicodeError, ValueError) as error:
+        write_report(report_path, "deferred", "The recipe could not be prepared for bounded review.", details=str(error))
+        return
+
+    auth = os.environ.get("AI_ROUTER_AUTH", "")
+    base_url = os.environ.get("AI_ROUTER_URL", "").rstrip("/")
+    if not auth or not base_url:
+        write_report(report_path, "deferred", "AI router credentials or URL are not configured.")
+        return
+    run_id = os.environ.get("GITHUB_RUN_ID", "local")
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
+    issue = os.environ.get("ISSUE_NUMBER")
+    suffix = f"issue-{issue}" if issue else f"aur-{pkgbase}"
+    payload = {
+        "request_id": f"{suffix}-review-{run_id}-{attempt}-{pkgbase}",
+        "pkgbase": pkgbase,
+        "reason": "package_review",
+        "session_key": suffix,
+        "files": files,
+        "upstream_evidence": "",
+        "build_log_excerpt": "",
+    }
+    encoded_payload = json.dumps(payload).encode()
+    if len(encoded_payload) > 96 * 1024:
+        write_report(report_path, "deferred", "The selected package files exceed the router's request-size limit.")
+        return
+    request = urllib.request.Request(
+        base_url + "/v1/repair", data=encoded_payload,
+        headers={"Authorization": f"Bearer {auth}", "Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            result = json.load(response)
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
+        reason = getattr(error, "code", None) or type(error).__name__
+        write_report(report_path, "deferred", "AI review was unavailable; deterministic checks and human review still apply.", details=f"Router result: {reason}.")
+        return
+
+    if (not isinstance(result, dict) or result.get("status") != "ok"
+            or not isinstance(result.get("findings"), list) or not valid_findings(result["findings"], files)):
+        write_report(report_path, "deferred", "The router did not return a valid review; no AI changes were applied.")
+        return
+    if not isinstance(result.get("changes"), list) or not source_facts(files, result["changes"]):
+        write_report(report_path, "deferred", "The AI suggestion changed source URLs or checksums; no AI changes were applied.")
+        return
+    response_path = Path(report_path).with_suffix(".json")
+    response_path.write_text(json.dumps(result), encoding="utf-8")
+    if result.get("changes"):
+        try:
+            subprocess.run([sys.executable, str(ROOT / "scripts" / "validate-ai-patch.py"), pkgbase,
+                            str(response_path), "--review"], cwd=ROOT, check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError as error:
+            write_report(report_path, "deferred", "The AI suggested a change that failed local validation; no review edits were applied.", details=error.stderr.strip()[:500])
+            return
+    findings = result["findings"]
+    status = "reviewed; suggested edits applied for human review" if result.get("changes") else "reviewed; no recipe edits suggested"
+    summary = result.get("summary") or "Review completed."
+    if not findings:
+        summary = f"No actionable findings. {summary}"
+    write_report(report_path, status, summary, findings)
+
+
+if __name__ == "__main__":
+    main()

@@ -20,7 +20,36 @@ jobs:
         with:
           persist-credentials: false
       - name: Refresh tracked AUR snapshots without executing recipes
-        run: python3 scripts/catalog.py && python3 scripts/sync-aur.py
+        env:
+          AI_ROUTER_AUTH: ${{ secrets.AI_ROUTER_AUTH }}
+          AI_ROUTER_URL: ${{ vars.AI_ROUTER_URL }}
+          REPORT_DIR: ${{ runner.temp }}/aur-review
+          CHANGED_PACKAGES: ${{ runner.temp }}/changed-aur-packages.txt
+          BODY_PATH: ${{ runner.temp }}/aur-pr-body.md
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          python3 scripts/catalog.py
+          python3 scripts/sync-aur.py > "$CHANGED_PACKAGES"
+          mkdir -p "$REPORT_DIR"
+          while IFS= read -r pkgbase; do
+            test -n "$pkgbase" || continue
+            python3 scripts/request-ai-package-review.py "$pkgbase" "$REPORT_DIR/$pkgbase.md"
+          done < "$CHANGED_PACKAGES"
+          python3 - <<'PY'
+          import os, pathlib
+          report_dir = pathlib.Path(os.environ['REPORT_DIR'])
+          changed = pathlib.Path(os.environ['CHANGED_PACKAGES']).read_text().splitlines()
+          body = ["This PR refreshes tracked AUR snapshots. The update workflow did not source or execute any PKGBUILD.", "",
+                  "Review each PKGBUILD and support-file diff before merging. AI suggestions, if present, are proposals only; they do not approve the recipe or audit the packaged application's source code. The build workflow runs only after changes reach `main` and has no signing or repository-write credentials."]
+          for pkgbase in changed:
+              report = report_dir / f"{pkgbase}.md"
+              if report.is_file():
+                  body += ["", "---", "", f"# {pkgbase}", "", report.read_text()]
+          if not changed:
+              body += ["", "No tracked AUR recipe changes were found in this run."]
+          pathlib.Path(os.environ['BODY_PATH']).write_text("\n".join(body) + "\n")
+          PY
       - name: Open or update recipe review PR
         uses: peter-evans/create-pull-request@v8
         with:
@@ -28,7 +57,4 @@ jobs:
           delete-branch: true
           title: 'Update tracked AUR recipes'
           commit-message: 'chore: update tracked AUR recipes'
-          body: |
-            This PR refreshes tracked AUR snapshots. The update workflow did not source or execute any PKGBUILD.
-
-            Review the PKGBUILD and source changes before merging. The build workflow runs only after changes reach `main` and has no signing or repository-write credentials.
+          body-path: ${{ runner.temp }}/aur-pr-body.md

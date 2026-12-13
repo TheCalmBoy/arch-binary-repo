@@ -56,7 +56,7 @@ def main():
             target = destination / item.name
             shutil.copytree(item, target) if item.is_dir() else shutil.copy2(item, target)
     descriptor = destination / "package.toml"
-    acquisition = "aur-binary" if pkgbase.endswith("-bin") else "aur-source"
+    acquisition = "aur-recipe"
     descriptor.write_text(
         f'pkgbase = "{pkgbase}"\nsource = "aur"\naur_pkgbase = "{pkgbase}"\nacquisition = "{acquisition}"\n', encoding="utf-8"
     )

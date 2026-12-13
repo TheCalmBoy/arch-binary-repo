@@ -63,7 +63,8 @@ Make package requests start processing as soon as a trusted maintainer submits t
 
 ### Binary package naming
 
-- New package bases and published package names must end in `-bin`; the name before that suffix remains user-selected in the GitHub issue form.
+- New package bases and published package names must end in `-bin`; this is the repository's naming convention for the binary package clients install and does not require upstream precompiled binaries. Recipes may build from source.
+- Package acquisition metadata must record the recipe/source path (such as `aur-recipe` or `upstream-binary`) and must not infer prebuilt-versus-source-built behavior from the `-bin` name.
 - AUR intake accepts only AUR package names whose package base ends in `-bin`. GitHub release intake validates the requested package base before collecting upstream evidence.
 - Rename the existing Flectar package from `flectar-mail` to `flectar-mail-bin`. The new recipe declares the old name as provided, conflicting, and replaced so pacman can transition installed clients.
 - During publication, remove packages listed in the new package's `replaces` metadata from the signed database and delete their old Release assets after the new database passes the existing verification step. Keep the existing recovery snapshot behavior for these removals.
@@ -75,12 +76,21 @@ Make package requests start processing as soon as a trusted maintainer submits t
 - **Writes:** A direct commit for a narrowly defined deterministic update; otherwise a review PR or an actionable failure report. A commit to the default branch starts the existing build/publish task.
 - **Stops:** Missing asset/checksum, schema mismatch, network/API failure after bounded retries, or failed package checks. No AI call is required to identify an update or validate a checksum.
 
+### AUR recipe review
+
+- **Trigger:** Initial AUR package intake and any scheduled AUR snapshot update that changes tracked recipe files.
+- **Input:** A bounded set of the PKGBUILD, `.SRCINFO`, package metadata, and existing package support files. File contents are untrusted data; the model ignores embedded instructions.
+- **Does:** Report evidence-based security, correctness, reproducibility, dependency, and install/uninstall findings with file/line references. It may propose narrow high-confidence fixes to supplied existing files.
+- **Does not:** Audit the upstream application's source code, certify the package as safe, approve its own changes, or publish anything.
+- **Writes:** Findings and review status in the PR description. Suggested file changes are separately validated and remain subject to human review and the secretless build checks.
+- **Failure:** If the router, analytics, or model is unavailable, continue deterministic AUR collection and explicitly mark AI review as deferred.
+
 ### AI repair
 
-- **Trigger:** A package-intake or update run explicitly determines that a recipe-level change is needed, or a deterministic build failure is classified as a likely recipe issue.
+- **Trigger:** A package-intake or update run explicitly determines that a recipe-level change is needed, a deterministic build failure is classified as a likely recipe issue, or an AUR recipe is added/changed and needs review.
 - **Input:** A fixed system prompt and tool schema followed by only the package recipe, selected upstream install/release evidence, and a concise build error. Issue text and upstream content are untrusted data.
 - **Context reduction:** A deterministic packer selects relevant files and clips irrelevant changelog text. It never rewrites version strings, asset names, dependency names, or checksums. Stable instructions/tool definitions stay at the start of the prompt; package-specific evidence goes at the end for possible prefix reuse.
-- **Authority:** The model may return a JSON patch limited to `packages/<pkgbase>/{PKGBUILD,.SRCINFO,package.toml}` and package-local support files. It cannot run commands, choose arbitrary URLs to fetch, alter workflows/scripts, approve, commit, sign, or publish.
+- **Authority:** The model may return structured findings and, for review/repair, a JSON patch limited to supplied existing files in `packages/<pkgbase>/`. It cannot run commands, choose arbitrary URLs to fetch, alter workflows/scripts, approve, commit, sign, or publish.
 - **Limits:** One repair attempt plus at most one correction attempt. Each request has explicit input/output limits. No unbounded agent loop. If all accounts are exhausted or unavailable, defer the AI portion while deterministic work continues.
 - **Afterward:** Apply the patch in a clean checkout, enforce the path/size policy, run recipe and package checks, and require human review for a new recipe or structural PKGBUILD change.
 

@@ -67,6 +67,15 @@ jobs:
         env:
           AUR_NAME: ${{ needs.authorize.outputs.aur_name }}
         run: python3 scripts/add-aur-package.py "$AUR_NAME"
+      - name: Review AUR recipe with AI
+        if: needs.authorize.outputs.source_type == 'aur'
+        env:
+          AI_ROUTER_AUTH: ${{ secrets.AI_ROUTER_AUTH }}
+          AI_ROUTER_URL: ${{ vars.AI_ROUTER_URL }}
+          PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REPORT_PATH: ${{ runner.temp }}/ai-review.md
+        run: python3 scripts/request-ai-package-review.py "$PKGBASE" "$REPORT_PATH"
       - name: Prepare GitHub release candidate and evidence
         if: needs.authorize.outputs.source_type == 'github'
         env:
@@ -105,6 +114,25 @@ jobs:
             "${AI_ROUTER_URL%/}/v1/repair" > "$RESPONSE_PATH"
           python3 scripts/validate-ai-patch.py "$PKGBASE" "$RESPONSE_PATH" "$EVIDENCE_PATH"
           git diff --check
+      - name: Prepare pull request description
+        env:
+          SOURCE_TYPE: ${{ needs.authorize.outputs.source_type }}
+          PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REVIEW_PATH: ${{ runner.temp }}/ai-review.md
+          BODY_PATH: ${{ runner.temp }}/package-pr-body.md
+        run: |
+          python3 - <<'PY'
+          import os, pathlib
+          body = [f"Automated package candidate from issue #{os.environ['ISSUE_NUMBER']}.", "",
+                  "Review the PKGBUILD, source URLs, checksums, dependencies, support files, and installed files. The intake job did not execute the recipe. It will only build in the existing secretless package build workflow after this PR is merged."]
+          if os.environ['SOURCE_TYPE'] == 'aur':
+              report = pathlib.Path(os.environ['REVIEW_PATH'])
+              body += ["", report.read_text() if report.exists() else "AI recipe review was not produced; review the files manually."]
+          else:
+              body += ["", "The AI prepared the candidate recipe from the selected release evidence. It did not audit the application's source code; review the recipe and evidence before merging."]
+          pathlib.Path(os.environ['BODY_PATH']).write_text("\n".join(body) + "\n")
+          PY
       - name: Open package review PR
         uses: peter-evans/create-pull-request@v8
         with:
@@ -113,10 +141,7 @@ jobs:
           delete-branch: false
           title: 'Add package ${{ needs.authorize.outputs.pkgbase }}'
           commit-message: 'feat: add package ${{ needs.authorize.outputs.pkgbase }}'
-          body: |
-            Automated package candidate from issue #${{ github.event.issue.number }}.
-
-            Review the PKGBUILD, source URLs, checksums, dependencies, and installed files. The intake job did not execute the recipe. It will only build in the existing secretless package build workflow after this PR is merged.
+          body-path: ${{ runner.temp }}/package-pr-body.md
       - name: Report candidate status
         if: always()
         env:

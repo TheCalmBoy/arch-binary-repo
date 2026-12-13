@@ -21,7 +21,7 @@ The project intentionally does not guess how to turn any arbitrary upstream rele
 3. Optionally add the Actions variables `REPO_NAME` (default: `myrepo`), `REPO_RELEASE_TAG` (default: `repository`), and `REPO_BASE_URL` (defaults to `https://github.com/OWNER/REPOSITORY/releases/download/repository`). `REPO_NAME` is the pacman section name; `REPO_RELEASE_TAG` is the stable release tag that holds repository assets. `REPO_BASE_URL` can override the default asset URL.
 4. Confirm the repository's default branch is named `main`, or update the workflow branch filters to match it. Under **Settings → Actions → General → Workflow permissions**, select **Read and write permissions** and enable **Allow GitHub Actions to create and approve pull requests**. Package build jobs get read-only access; the publishing job gets write access to update the fixed Release, and trusted intake/update jobs request write access to open review PRs.
 5. Add a reviewed package, then merge it to `main`. The first successful workflow publishes the package repository.
-6. Deploy the optional AI router and maintenance heartbeat using the instructions in [`workers/ai-router/README.md`](workers/ai-router/README.md) and [`workers/maintenance-heartbeat/README.md`](workers/maintenance-heartbeat/README.md). Configure `AI_ROUTER_URL` as a repository variable and `AI_ROUTER_AUTH` as an Actions secret before enabling GitHub release package intake.
+6. Configure the repository Actions secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` for Worker deployment. The path-scoped deploy workflows automatically redeploy the AI router or maintenance heartbeat after changes to that Worker reach `main`; each can also be started manually. Configure `AI_ROUTER_URL` as a repository variable and `AI_ROUTER_AUTH` as an Actions secret before enabling AI package review or GitHub release package intake. See the [AI router](workers/ai-router/README.md) and [maintenance heartbeat](workers/maintenance-heartbeat/README.md) setup guides.
 
 For example, create an unattended dedicated key locally and upload the private export directly to GitHub Secrets with the GitHub CLI (the key is never written to this repository):
 
@@ -39,7 +39,7 @@ The private key has no passphrase because repository signing runs unattended. Tr
 
 Once the `package-intake.yml` workflow is merged to `main` and GitHub Actions is allowed to create pull requests, open **Issues → Add a package**. Pick any package base that ends in `-bin`.
 
-- For an AUR package, enter its exact `-bin` package base. The workflow imports its recipe without running it; no AI account is needed for this path.
+- For an AUR package, enter its exact `-bin` package base. The workflow imports its recipe without running it, then asks the optional AI router to review the PKGBUILD and existing packaging support files for evidence-based security and packaging issues. Its findings and any validated small fixes appear in the PR. If AI is unavailable, the PR says the review was deferred.
 - For an upstream GitHub release, enter `owner/repository` and the exact release asset filename. This path uses the optional Cloudflare AI router to prepare a candidate recipe.
 
 The issue author must have write, maintain, or admin access. The workflow opens a review PR; it builds without signing credentials and publishes only after you merge that PR. You do not need to clone the repository or edit files locally to request a package.
@@ -54,7 +54,9 @@ python3 scripts/add-aur-package.py package-name-bin
 
 The helper downloads the AUR snapshot but does not execute it. Review `PKGBUILD`, `.SRCINFO`, patches, install scripts, and source URLs/checksums. Then commit the new `packages/<pkgbase>/` directory. The daily update workflow creates a review PR when the tracked AUR recipe changes; merge after reviewing the diff. Recipe PRs do not get signing secrets and are not built before merge.
 
-Every catalog package base and published package name must end in `-bin`. The `acquisition` field describes whether a package comes from an upstream binary release, an AUR binary recipe, or a maintained custom recipe; it does not change the PKGBUILD behavior.
+Every catalog package base and published package name must end in `-bin`. In this repository, `-bin` is a package naming convention for the binary package users install; it does not mean CI must reuse a precompiled upstream binary. A recipe may package an upstream binary or compile upstream source. The `acquisition` field records where the recipe/source comes from (for example, an AUR recipe or an upstream binary); it does not classify whether the PKGBUILD compiles source.
+
+AI review is limited to the recipe and the package's existing support files. It does not inspect or certify the security of the application's source code. Treat findings as review suggestions: maintainers decide what to keep, and new or structural package changes still require a human-reviewed PR and the normal secretless build checks.
 
 ## Daily maintenance and deterministic updates
 
@@ -70,7 +72,7 @@ The Cloudflare maintenance heartbeat dispatches `daily-maintenance` once per day
 
 ## Automatic update checks
 
-- The AUR workflow checks tracked AUR snapshots daily and opens review PRs when recipes change.
+- The AUR workflow checks tracked AUR snapshots daily and opens review PRs when recipes change. It asks the AI router to review changed recipe files and includes its findings in the PR; router outages are reported as deferred review and do not block deterministic snapshot collection.
 - The GitHub release checker looks for newer releases for packages with release metadata in `package.toml`. It updates only the version, release checksum, and `.SRCINFO` when the expected asset and exact checksum-manifest entry exist. It does not source or execute PKGBUILDs.
 - Missing assets or checksums stop that package's automatic update for manual review. Upstream release PRs must be reviewed and merged before the package build and publish workflow runs.
 - The deterministic checks do not depend on an AI API. AI could later add an optional release-note summary to PRs, but it should not select assets, change checksums, or approve updates.
