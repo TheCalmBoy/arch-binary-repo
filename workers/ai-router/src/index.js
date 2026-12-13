@@ -153,21 +153,33 @@ export default {
 };
 
 function accounts(env) {
-  if (!env.CF_ACCOUNT_IDS) return { accounts: [] };
-  let ids;
-  try {
-    ids = JSON.parse(env.CF_ACCOUNT_IDS);
-  } catch {
-    return { error: "invalid_account_configuration" };
+  const indexedIds = Array.from({ length: MAX_ACCOUNTS }, (_, offset) => ({
+    index: offset + 1,
+    id: env[`CF_ACCOUNT_ID_${offset + 1}`],
+  })).filter(({ id }) => id !== undefined && id !== "");
+  let configured;
+  if (indexedIds.length) {
+    configured = indexedIds;
+  } else {
+    if (!env.CF_ACCOUNT_IDS) return { accounts: [] };
+    let ids;
+    try {
+      ids = JSON.parse(env.CF_ACCOUNT_IDS);
+    } catch {
+      return { error: "invalid_account_configuration" };
+    }
+    if (!Array.isArray(ids) || ids.length > MAX_ACCOUNTS) {
+      return { error: "invalid_account_configuration" };
+    }
+    configured = ids.map((id, offset) => ({ index: offset + 1, id }));
   }
-  if (!Array.isArray(ids) || ids.length > MAX_ACCOUNTS ||
-      ids.some((id) => typeof id !== "string" || !/^[a-f0-9]{32}$/i.test(id)) ||
+  const ids = configured.map(({ id }) => id);
+  if (configured.some(({ id }) => typeof id !== "string" || !/^[a-f0-9]{32}$/i.test(id)) ||
       new Set(ids.map((id) => id.toLowerCase())).size !== ids.length) {
     return { error: "invalid_account_configuration" };
   }
   return {
-    accounts: ids.map((id, offset) => {
-      const index = offset + 1;
+    accounts: configured.map(({ id, index }) => {
       return {
         index,
         alias: `account-${index}`,
