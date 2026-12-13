@@ -1,0 +1,20 @@
+pkgname='pacz-bin'
+pkgver='0.3.1'
+pkgrel=1
+pkgdesc='pacman wrapper with batched, mirror-aware parallel downloads via aria2-next'
+arch=('x86_64')
+url='https://github.com/TheCalmBoy/pacz'
+license=('unknown')
+depends=('pacman' 'glibc' 'gcc-libs' 'aria2-next-bin')
+optdepends=('paru: AUR updates during -Su/-Syu')
+provides=('pacz')
+conflicts=('pacz')
+backup=('etc/pacz.conf')
+source=('pacz-bin.pkg.tar.zst::https://github.com/TheCalmBoy/pacz/releases/download/v0.3.1/pacz-0.3.1-1-x86_64.pkg.tar.zst')
+sha256sums=('7702aff0564dff6547cff3b82b02eecca548ea001740c07d75d318004008560b')
+noextract=('pacz-bin.pkg.tar.zst')
+options=('!strip' '!debug')
+
+package() {
+  bsdtar -xf "$srcdir/pacz-bin.pkg.tar.zst" -C "$pkgdir" --exclude='.PKGINFO' --exclude='.BUILDINFO' --exclude='.MTREE' --exclude='.INSTALL' --exclude='.Changelog'
+}
