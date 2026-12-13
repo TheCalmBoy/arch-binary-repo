@@ -1,38 +1,108 @@
 name: Check upstream GitHub releases
 
 on:
-  schedule:
-    - cron: '13 3 * * *'
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'packages/**'
-      - 'scripts/check-upstream-releases.py'
-      - '.github/workflows/check-upstream-releases.yml'
+  workflow_call:
+
+concurrency:
+  group: arch-binary-upstream-release-check
+  cancel-in-progress: false
 
 permissions:
   contents: write
-  pull-requests: write
+  actions: write
 
 jobs:
   update:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+      matrix: ${{ steps.check.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - id: check
-        run: python3 scripts/check-upstream-releases.py
-      - name: Open or update upstream release PR
+        run: |
+          python3 scripts/check-upstream-releases.py
+          packages=$(git diff --name-only -- packages/ | awk -F/ 'NF == 3 && $1 == "packages" {print $2}' | sort -u)
+          if [ -z "$packages" ]; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+            echo 'matrix={"include":[]}' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --binary -- packages/ > update.patch
+          matrix=$(printf '%s\n' "$packages" | python3 -c 'import json,sys; print(json.dumps({"include":[{"pkgbase":x.strip()} for x in sys.stdin if x.strip()]}))')
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
         if: steps.check.outputs.changed == 'true'
-        uses: peter-evans/create-pull-request@v7
         with:
-          branch: automation/upstream-release-updates
-          delete-branch: true
-          title: 'Update packages from upstream releases'
-          commit-message: 'chore: update packages from upstream releases'
-          body: |
-            This PR updates package versions only when a matching GitHub release asset and its upstream SHA-256 entry are both present.
+          name: deterministic-upstream-patch
+          path: update.patch
+          if-no-files-found: error
+          retention-days: 2
 
-            The updater did not source or execute any PKGBUILD. Review the upstream release notes, package source, dependency changes, and checksum manifest before merging.
+  build:
+    needs: update
+    if: needs.update.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.update.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: deterministic-upstream-patch
+      - name: Apply exact release update and build package
+        env:
+          PKGBASE: ${{ matrix.pkgbase }}
+        run: |
+          git apply --check update.patch
+          git apply update.patch
+          mkdir -p build-logs
+          bash scripts/build-package.sh "$PKGBASE" 2>&1 | tee "build-logs/$PKGBASE.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-build-${{ matrix.pkgbase }}
+          path: build-logs/${{ matrix.pkgbase }}.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  commit:
+    needs: [update, build]
+    if: needs.update.outputs.changed == 'true' && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: true
+          token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: deterministic-upstream-patch
+      - name: Commit verified deterministic update
+        run: |
+          git apply --check update.patch
+          git apply update.patch
+          git diff --check
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add packages/
+          git commit -m 'chore: update verified upstream releases'
+          git push origin HEAD:main
+      - name: Start normal package build and publish workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build-publish.yml --repo "$GITHUB_REPOSITORY" --ref main

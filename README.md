@@ -5,7 +5,8 @@ This repository builds x86_64 Arch packages and publishes the signed pacman repo
 ## What it automates
 
 - Imports an AUR package by name without running its PKGBUILD.
-- Checks AUR snapshots daily and opens a pull request when a recipe changes.
+- Accepts immediate package requests through a GitHub issue form from repository collaborators with write access.
+- Checks AUR snapshots daily and opens a pull request when a recipe changes. Exact GitHub release version/checksum updates are built in an isolated Arch job and committed directly only after the clean build succeeds.
 - Builds each changed package in its own short-lived Arch Linux container as an unprivileged user, with no GitHub token or signing key available to the package build.
 - Continues other package builds if one fails. Successful updates can publish while failed packages retain their prior published version.
 - Validates package metadata and archive paths, signs successful packages, updates the repo database, uploads package assets to a fixed GitHub Release, and deploys the small dashboard to GitHub Pages.
@@ -20,6 +21,7 @@ The project intentionally does not guess how to turn any arbitrary upstream rele
 3. Optionally add the Actions variables `REPO_NAME` (default: `myrepo`), `REPO_RELEASE_TAG` (default: `repository`), and `REPO_BASE_URL` (defaults to `https://github.com/OWNER/REPOSITORY/releases/download/repository`). `REPO_NAME` is the pacman section name; `REPO_RELEASE_TAG` is the stable release tag that holds repository assets. `REPO_BASE_URL` can override the default asset URL.
 4. Confirm the repository's default branch is named `main`, or update the workflow branch filters to match it. Allow Actions to create pull requests: **Settings → Actions → General → Workflow permissions → Read and write permissions**. Package build jobs get read-only access; the publishing job gets write access to update the fixed Release, and the AUR update workflow requests write access to open review PRs.
 5. Add a reviewed package, then merge it to `main`. The first successful workflow publishes the package repository.
+6. Deploy the optional AI router and maintenance heartbeat using the instructions in [`workers/ai-router/README.md`](workers/ai-router/README.md) and [`workers/maintenance-heartbeat/README.md`](workers/maintenance-heartbeat/README.md). Configure `AI_ROUTER_URL` as a repository variable and `AI_ROUTER_AUTH` as an Actions secret before enabling GitHub release package intake.
 
 For example, create an unattended dedicated key locally and upload the private export directly to GitHub Secrets with the GitHub CLI (the key is never written to this repository):
 
@@ -44,6 +46,14 @@ python3 scripts/add-aur-package.py package-name
 The helper downloads the AUR snapshot but does not execute it. Review `PKGBUILD`, `.SRCINFO`, patches, install scripts, and source URLs/checksums. Then commit the new `packages/<pkgbase>/` directory. The daily update workflow creates a review PR when the tracked AUR recipe changes; merge after reviewing the diff. Recipe PRs do not get signing secrets and are not built before merge.
 
 The catalog's optional `acquisition` field sets the dashboard category to `upstream-binary`, `aur-binary`, `aur-source`, `github-source`, or `custom`. The AUR import helper guesses `aur-binary` only for package bases ending in `-bin`; correct that metadata when the PKGBUILD uses another naming convention. This label is descriptive and does not change the PKGBUILD build behavior.
+
+## Request a package through GitHub
+
+Open **Issues → Add a package**. AUR requests import the current PKGBUILD snapshot without executing it. For GitHub releases, the workflow uses a matching AUR PKGBUILD as a reference when one exists, otherwise it starts from a small recipe skeleton. It requires an exact attached asset, hashes that download, and gives the evidence to the optional AI router for bounded package-file edits. The issue author must have write, maintain, or admin access. Each successful request opens a review PR; the build workflow runs without signing or repository-write credentials until the PR is merged. A missing router configuration or unsupported upstream should fail with a visible workflow result and can be retried after setup.
+
+## Daily maintenance and deterministic updates
+
+The Cloudflare maintenance heartbeat dispatches `daily-maintenance` once per day at 03:23 UTC. The workflow refreshes AUR snapshots and then checks configured GitHub releases. An exact release asset plus its SHA-256 manifest entry allows a version/checksum-only update. Each changed recipe is built in a separate secretless Arch job; only if every build succeeds does a separate job commit those limited changes to `main` and dispatch the normal build/publish workflow. AUR recipe changes still require a human-reviewed PR. Missing assets, checksum entries, or expected metadata stop the deterministic update and leave the last published package in place.
 
 ### Included test package: Flectar Mail
 
@@ -98,9 +108,11 @@ Do not set `TrustAll`. A repository package signature is checked against the loc
 
 ## Failure and retention behavior
 
-Build jobs are independent and use `fail-fast: false`. If one fails, other configured packages still build. The publisher restores the live repository and verifies its existing package and database signatures before applying successful package updates. A failed package's last known-good version stays in the database. New package assets are uploaded before the repository database assets. GitHub Release assets update one at a time, so a client refreshing during the short publish window may need to retry. The Pages dashboard deploys separately and contains no package archives.
+Build jobs are independent and use `fail-fast: false`. If one fails, other configured packages still build. The publisher restores the live repository and verifies its existing package and database signatures before applying successful package updates. A failed package's last known-good version stays in the database. Before replacing live Release assets, publishing creates a temporary `recovery-<run-id>` Release with the previous database and any package assets about to be overwritten. It fetches the new database and signature back from GitHub, compares them with the staged files, and verifies the signature before deleting the recovery Release. If publication fails before verification, restore its assets with `gh release download recovery-RUN_ID --repo OWNER/REPOSITORY --dir recovery` followed by `gh release upload repository recovery/* --repo OWNER/REPOSITORY --clobber`. GitHub Release assets update one at a time, so a client refreshing during the short publish window may need to retry. The Pages dashboard deploys separately and contains no package archives.
 
-Daily builds compare each recipe hash and latest AUR version with the deployed `status.json`. Use **Actions → Build and publish Arch repository → Run workflow → force** to rebuild all configured packages. Per-package build logs are retained as workflow artifacts for 14 days; failed builds also appear in the Actions run, while failed packages retain their last published version.
+Build runs compare each recipe hash and latest AUR version with the deployed `status.json`. Use **Actions → Build and publish Arch repository → Run workflow → force** to rebuild all configured packages. Per-package build logs are retained as workflow artifacts for 14 days; failed builds also appear in the Actions run, while failed packages retain their last published version.
+
+The daily check depends on the Cloudflare heartbeat Worker because GitHub scheduled workflows can be delayed or skipped. You can manually run **Daily package maintenance** in Actions at any time. If an issue intake failed, reopen the issue to retry; intake is serialized so duplicate package requests cannot race each other.
 
 GitHub Pages has a 1 GB maximum published site size and a soft 100 GB monthly bandwidth limit. Here, Pages carries only the small dashboard; GitHub Release assets carry package downloads. GitHub documents Releases as an alternative when Pages quotas become a concern, but does not promise unlimited bandwidth. [GitHub Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
 

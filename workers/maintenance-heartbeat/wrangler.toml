@@ -1,0 +1,11 @@
+name = "arch-package-maintenance-heartbeat"
+main = "worker.js"
+compatibility_date = "2026-12-13"
+workers_dev = true
+
+[vars]
+GITHUB_OWNER = "TheCalmBoy"
+GITHUB_REPO = "arch-binary-repo"
+
+[triggers]
+crons = ["23 3 * * *"]
