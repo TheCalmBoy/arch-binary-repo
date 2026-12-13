@@ -1,4 +1,10 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 from scripts.ai_router_diagnostics import summarize_failure
 
@@ -43,6 +49,40 @@ class RouterFailureSummaryTests(unittest.TestCase):
             summarize_failure(payload, 503),
             "AI router HTTP 503: unknown; retryable=true; accounts=none",
         )
+
+    def test_cli_writes_safe_diagnostic_for_issue_comment_and_job_summary(self):
+        script = Path(__file__).resolve().parents[1] / "ai_router_diagnostics.py"
+        payload = {
+            "error": "all_accounts_unavailable",
+            "retryable": True,
+            "accounts": [{"account": "account-1", "error": "analytics_pending"}],
+            "raw": "must not be copied to either output",
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            response = root / "response.json"
+            response.write_text(json.dumps(payload), encoding="utf-8")
+            details = root / "router-diagnostics.txt"
+            summary = root / "job-summary.md"
+            environment = os.environ | {
+                "ROUTER_DIAGNOSTICS_PATH": str(details),
+                "GITHUB_STEP_SUMMARY": str(summary),
+            }
+
+            result = subprocess.run(
+                [sys.executable, str(script), str(response), "503"],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=environment,
+                timeout=10,
+            )
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = "AI router HTTP 503: all_accounts_unavailable; retryable=true; accounts=account-1:analytics_pending"
+            self.assertEqual(details.read_text(encoding="utf-8").strip(), expected)
+            self.assertIn(expected, summary.read_text(encoding="utf-8"))
+            self.assertNotIn("must not be copied", summary.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
