@@ -112,6 +112,35 @@ def bounded_command_output(args, limit, timeout_seconds=20):
     return output.decode("utf-8", errors="replace"), truncated
 
 
+ARCH_METADATA_MEMBERS = (".PKGINFO", ".BUILDINFO", ".MTREE", ".INSTALL", ".Changelog")
+RELATION_FIELDS = (
+    ("depends", "depends", "depends"),
+    ("optdepends", "optdepends", "optdepends"),
+    ("provides", "provides", "provides"),
+    ("conflict", "conflicts", "conflicts"),
+    ("replaces", "replaces", "replaces"),
+    ("backup", "backup", "backup"),
+)
+
+
+def shell_quote(value):
+    return "'" + str(value).replace("'", "'\\''") + "'"
+
+
+def one_line(value):
+    return " ".join(str(value).split())
+
+
+def array_field(name, values):
+    if not values:
+        return ""
+    return f"{name}=(" + " ".join(shell_quote(item) for item in values) + ")"
+
+
+def with_relation(values, item):
+    return values if item in values else values + [item]
+
+
 def summarize_arch_package(pkginfo_text, members, truncated=False):
     single_fields = {"pkgname", "pkgbase", "pkgver", "pkgdesc", "url", "arch"}
     repeated_fields = {"license", "depend", "optdepend", "backup", "provides", "conflict", "replaces"}
@@ -148,6 +177,8 @@ def summarize_arch_package(pkginfo_text, members, truncated=False):
                 suffix in {".desktop", ".service", ".conf", ".install"} or
                 Path(path).name.upper() in {"LICENSE", "COPYING"}):
             notable.append(path)
+    excluded_metadata = sorted({Path(raw.strip().removeprefix("./")).name for raw in members
+                               if Path(raw.strip().removeprefix("./")).name in ARCH_METADATA_MEMBERS})
     return {
         "metadata": metadata,
         "member_count": len(paths),
@@ -155,6 +186,7 @@ def summarize_arch_package(pkginfo_text, members, truncated=False):
         "notable_paths": notable[:150],
         "notable_paths_truncated": len(notable) > 150,
         "members_truncated": False,
+        "excluded_metadata_members": excluded_metadata,
     }
 
 
@@ -169,6 +201,78 @@ def inspect_arch_package(archive_path):
     )
     members = listing.splitlines()
     return summarize_arch_package(pkginfo, members, truncated=listing_truncated)
+
+
+def render_generic_recipe(pkgbase, version, repo, asset_name, source, checksum):
+    pkgbuild = (
+        f"pkgname='{pkgbase}'\npkgver='{version}'\npkgrel=1\npkgdesc='Candidate package for {pkgbase}'\n"
+        f"arch=('x86_64')\nurl='https://github.com/{repo}'\nlicense=('custom')\nsource=('{source}')\n"
+        f"sha256sums=('{checksum}')\n\npackage() {{\n  install -d \"$pkgdir/opt/{pkgbase}\"\n"
+        f"  bsdtar -xf \"$srcdir/{asset_name}\" -C \"$pkgdir/opt/{pkgbase}\"\n}}\n"
+    )
+    srcinfo = (
+        f"pkgbase = {pkgbase}\n\tpkgdesc = Candidate package for {pkgbase}\n\tpkgver = {version}\n\tpkgrel = 1\n"
+        f"\turl = https://github.com/{repo}\n\tarch = x86_64\n\tlicense = custom\n\tsource = {source}\n"
+        f"\tsha256sums = {checksum}\n\npkgname = {pkgbase}\n"
+    )
+    return pkgbuild, srcinfo
+
+
+def render_arch_package_recipe(pkgbase, version, repo, source_name, source, checksum, archive_evidence):
+    """Repackage a verified upstream Arch package instead of nesting its own metadata files.
+
+    The source keeps a version-independent local file name so release updates only
+    need to rewrite the URL and checksum.
+    """
+    metadata = archive_evidence["metadata"]
+    description = one_line(metadata.get("pkgdesc") or f"Candidate package for {pkgbase}")[:200]
+    url = one_line(metadata.get("url") or f"https://github.com/{repo}")
+    licenses = [one_line(item) for item in metadata.get("license") or []] or ["custom"]
+    upstream_name = one_line(metadata.get("pkgname") or "")
+    relations = {key: [one_line(item) for item in metadata.get(key) or [] if one_line(item)]
+                 for key, _, _ in RELATION_FIELDS}
+    if upstream_name and upstream_name != pkgbase:
+        relations["provides"] = with_relation(relations["provides"], upstream_name)
+        relations["conflict"] = with_relation(relations["conflict"], upstream_name)
+    pkgbuild_lines = [
+        f"pkgname={shell_quote(pkgbase)}",
+        f"pkgver={shell_quote(version)}",
+        "pkgrel=1",
+        f"pkgdesc={shell_quote(description)}",
+        "arch=('x86_64')",
+        f"url={shell_quote(url)}",
+        array_field("license", licenses),
+        *[array_field(name, relations[key]) for key, name, _ in RELATION_FIELDS],
+        f"source=({shell_quote(source)})",
+        f"sha256sums=({shell_quote(checksum)})",
+        f"noextract=({shell_quote(source_name)})",
+        "options=('!strip' '!debug')",
+    ]
+    excludes = " ".join(f"--exclude={shell_quote(member)}" for member in ARCH_METADATA_MEMBERS)
+    pkgbuild = "\n".join(line for line in pkgbuild_lines if line)
+    pkgbuild += (
+        "\n\npackage() {\n"
+        f"  bsdtar -xf \"$srcdir/{source_name}\" -C \"$pkgdir\" {excludes}\n"
+        "}\n"
+    )
+    srcinfo_lines = [
+        f"pkgbase = {pkgbase}",
+        f"\tpkgdesc = {description}",
+        f"\tpkgver = {version}",
+        "\tpkgrel = 1",
+        f"\turl = {url}",
+        "\tarch = x86_64",
+        *[f"\tlicense = {item}" for item in licenses],
+        *[f"\t{label} = {item}" for key, _, label in RELATION_FIELDS for item in relations[key]],
+        f"\tsource = {source}",
+        f"\tsha256sums = {checksum}",
+        f"\tnoextract = {source_name}",
+        "\toptions = !strip",
+        "\toptions = !debug",
+        "",
+        f"pkgname = {pkgbase}",
+    ]
+    return pkgbuild, "\n".join(srcinfo_lines) + "\n"
 
 
 def main():
@@ -247,7 +351,8 @@ def main():
     except (urllib.error.URLError, TimeoutError):
         readme = ""
     destination.mkdir(parents=True, exist_ok=aur_reference)
-    source = f"{asset_name}::{asset['browser_download_url']}"
+    source_name = f"{pkgbase}.pkg.tar.zst" if archive_evidence else asset_name
+    source = f"{source_name}::{asset['browser_download_url']}"
     metadata = [f'pkgbase = {json.dumps(pkgbase)}', 'source = "custom"', 'acquisition = "upstream-binary"']
     if checksum_asset:
         asset_pattern = asset_name.replace(tag, "{tag}", 1) if tag in asset_name else asset_name.replace(version, "{pkgver}", 1) if version in asset_name else None
@@ -258,19 +363,17 @@ def main():
                 f'release_version_format = {json.dumps(version_format)}',
                 f'release_asset = {json.dumps(asset_pattern)}',
                 f'checksum_asset = {json.dumps(checksum_asset)}',
-                f'srcinfo_source = {json.dumps(asset_pattern + "::" + source_pattern)}',
+                f'srcinfo_source = {json.dumps(source_name + "::" + source_pattern)}',
             ])
     (destination / "package.toml").write_text("\n".join(metadata) + "\n", encoding="utf-8")
     if not aur_reference:
-        (destination / "PKGBUILD").write_text(
-            f"pkgname='{pkgbase}'\npkgver='{version}'\npkgrel=1\npkgdesc='Candidate package for {pkgbase}'\n"
-            f"arch=('x86_64')\nurl='https://github.com/{repo}'\nlicense=('custom')\nsource=('{source}')\n"
-            f"sha256sums=('{checksum}')\n\npackage() {{\n  install -d \"$pkgdir/opt/{pkgbase}\"\n"
-            f"  bsdtar -xf \"$srcdir/{asset_name}\" -C \"$pkgdir/opt/{pkgbase}\"\n}}\n", encoding="utf-8")
-        (destination / ".SRCINFO").write_text(
-            f"pkgbase = {pkgbase}\n\tpkgdesc = Candidate package for {pkgbase}\n\tpkgver = {version}\n\tpkgrel = 1\n"
-            f"\turl = https://github.com/{repo}\n\tarch = x86_64\n\tlicense = custom\n\tsource = {source}\n"
-            f"\tsha256sums = {checksum}\n\npkgname = {pkgbase}\n", encoding="utf-8")
+        recipe = (
+            render_arch_package_recipe(pkgbase, version, repo, source_name, source, checksum, archive_evidence)
+            if archive_evidence
+            else render_generic_recipe(pkgbase, version, repo, asset_name, source, checksum)
+        )
+        (destination / "PKGBUILD").write_text(recipe[0], encoding="utf-8")
+        (destination / ".SRCINFO").write_text(recipe[1], encoding="utf-8")
     evidence = {
         "repository": repo, "release_tag": tag, "release_name": str(release.get("name", ""))[:500],
         "release_notes": str(release.get("body", ""))[:5000], "asset_name": asset_name,

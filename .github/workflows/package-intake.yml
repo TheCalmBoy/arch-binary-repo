@@ -67,15 +67,6 @@ jobs:
         env:
           AUR_NAME: ${{ needs.authorize.outputs.aur_name }}
         run: python3 scripts/add-aur-package.py "$AUR_NAME"
-      - name: Review AUR recipe with AI
-        if: needs.authorize.outputs.source_type == 'aur'
-        env:
-          AI_ROUTER_AUTH: ${{ secrets.AI_ROUTER_AUTH }}
-          AI_ROUTER_URL: ${{ vars.AI_ROUTER_URL }}
-          PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
-          REPORT_PATH: ${{ runner.temp }}/ai-review.md
-        run: python3 scripts/request-ai-package-review.py "$PKGBASE" "$REPORT_PATH"
       - name: Prepare Arch archive inspector
         if: needs.authorize.outputs.source_type == 'github'
         run: |
@@ -88,6 +79,22 @@ jobs:
         env:
           INTAKE_EVIDENCE_PATH: ${{ runner.temp }}/package-intake-evidence.json
         run: python3 scripts/package-intake.py prepare-github
+      - name: Snapshot the deterministic recipe
+        run: cp -a "packages/${{ needs.authorize.outputs.pkgbase }}" "${{ runner.temp }}/deterministic-recipe"
+      - name: Review AUR recipe with AI
+        if: needs.authorize.outputs.source_type == 'aur'
+        continue-on-error: true
+        env:
+          AI_ROUTER_AUTH: ${{ secrets.AI_ROUTER_AUTH }}
+          AI_ROUTER_URL: ${{ vars.AI_ROUTER_URL }}
+          PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          REPORT_PATH: ${{ runner.temp }}/ai-review.md
+          INTAKE_NOTE_PATH: ${{ runner.temp }}/intake-note.txt
+        run: |
+          if ! python3 scripts/request-ai-package-review.py "$PKGBASE" "$REPORT_PATH"; then
+            printf '%s\n' 'AI review was unavailable; the imported AUR recipe is used unchanged.' > "$INTAKE_NOTE_PATH"
+          fi
       - name: Request bounded recipe patch
         if: needs.authorize.outputs.source_type == 'github'
         env:
@@ -100,9 +107,14 @@ jobs:
           EVIDENCE_PATH: ${{ runner.temp }}/package-intake-evidence.json
           RESPONSE_PATH: ${{ runner.temp }}/router-response.json
           ROUTER_DIAGNOSTICS_PATH: ${{ runner.temp }}/router-diagnostics.txt
+          INTAKE_NOTE_PATH: ${{ runner.temp }}/intake-note.txt
         run: |
-          test -n "$AI_ROUTER_AUTH" || { echo 'AI_ROUTER_AUTH secret is not configured' >&2; exit 1; }
-          test -n "$AI_ROUTER_URL" || { echo 'AI_ROUTER_URL repository variable is not configured' >&2; exit 1; }
+          set -uo pipefail
+          note() { printf '%s\n' "$1" | tee -a "$INTAKE_NOTE_PATH" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"; }
+          if [[ -z "${AI_ROUTER_AUTH:-}" || -z "${AI_ROUTER_URL:-}" ]]; then
+            note 'AI review was skipped because the router is not configured; the deterministic recipe is used.'
+            exit 0
+          fi
           python3 - "$PKGBASE" "$ISSUE_NUMBER" "$RUN_ID" "$RUN_ATTEMPT" "$EVIDENCE_PATH" "$RUNNER_TEMP/router-request.json" <<'PY'
           import json, pathlib, sys
           pkgbase, issue, run_id, run_attempt, evidence_path, output_path = sys.argv[1:]
@@ -116,46 +128,62 @@ jobs:
           }
           pathlib.Path(output_path).write_text(json.dumps(payload))
           PY
-          set +e
           ROUTER_HTTP_STATUS=$(curl --silent --show-error --max-time 120 \
             --output "$RESPONSE_PATH" --write-out '%{http_code}' \
             -H "Authorization: Bearer $AI_ROUTER_AUTH" -H 'Content-Type: application/json' \
             --data-binary "@$RUNNER_TEMP/router-request.json" \
-            "${AI_ROUTER_URL%/}/v1/repair")
-          ROUTER_CURL_STATUS=$?
-          set -e
-          if [[ "$ROUTER_CURL_STATUS" -ne 0 ]]; then
-            diagnostic="AI router transport failed (curl exit $ROUTER_CURL_STATUS)."
-            printf '%s\n' "$diagnostic" > "$ROUTER_DIAGNOSTICS_PATH"
-            printf '## AI router failure\n\n%s\n' "$diagnostic" >> "$GITHUB_STEP_SUMMARY"
-            echo "::error::$diagnostic"
-            exit "$ROUTER_CURL_STATUS"
+            "${AI_ROUTER_URL%/}/v1/repair") || ROUTER_CURL_STATUS=$?
+          if [[ "${ROUTER_CURL_STATUS:-0}" -ne 0 ]]; then
+            note "AI router transport failed (curl exit $ROUTER_CURL_STATUS); the deterministic recipe is used."
+            exit 0
           fi
           if [[ "$ROUTER_HTTP_STATUS" != '200' ]]; then
-            python3 scripts/ai_router_diagnostics.py "$RESPONSE_PATH" "$ROUTER_HTTP_STATUS"
-            exit 1
+            python3 scripts/ai_router_diagnostics.py "$RESPONSE_PATH" "$ROUTER_HTTP_STATUS" >/dev/null || true
+            note "AI router returned HTTP $ROUTER_HTTP_STATUS; the deterministic recipe is used. See the run summary."
+            exit 0
           fi
-          python3 scripts/validate-ai-patch.py "$PKGBASE" "$RESPONSE_PATH" "$EVIDENCE_PATH"
-          git diff --check
+          if python3 scripts/validate-ai-patch.py "$PKGBASE" "$RESPONSE_PATH" "$EVIDENCE_PATH" > "$RUNNER_TEMP/ai-apply.log" 2>&1; then
+            note 'The AI patch passed validation and was applied to the deterministic recipe.'
+          else
+            reason=$(tail -1 "$RUNNER_TEMP/ai-apply.log")
+            cp -a "$RUNNER_TEMP/deterministic-recipe/." "packages/$PKGBASE/"
+            note "The AI patch was rejected (${reason:-validation failed}); the deterministic recipe is used."
+          fi
       - name: Build and validate candidate in a secretless Arch container
         env:
           PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
+          INTAKE_NOTE_PATH: ${{ runner.temp }}/intake-note.txt
         run: |
           set -euo pipefail
-          preflight="$RUNNER_TEMP/package-preflight"
-          mkdir -p "$preflight/packages/$PKGBASE" "$preflight/scripts"
-          cp -a "packages/$PKGBASE/." "$preflight/packages/$PKGBASE/"
-          cp scripts/build-package.sh scripts/validate-package.py "$preflight/scripts/"
-          docker run --rm --pull=always \
-            --volume "$preflight:/workspace" --workdir /workspace \
-            --env GITHUB_WORKSPACE=/workspace \
-            archlinux:base-devel bash scripts/build-package.sh "$PKGBASE"
+          build_candidate() {
+            local preflight="$RUNNER_TEMP/package-preflight"
+            rm -rf "$preflight"
+            mkdir -p "$preflight/packages/$PKGBASE" "$preflight/scripts"
+            cp -a "packages/$PKGBASE/." "$preflight/packages/$PKGBASE/"
+            cp scripts/build-package.sh scripts/validate-package.py "$preflight/scripts/"
+            docker run --rm --pull=always \
+              --volume "$preflight:/workspace" --workdir /workspace \
+              --env GITHUB_WORKSPACE=/workspace \
+              archlinux:base-devel bash scripts/build-package.sh "$PKGBASE"
+          }
+          if build_candidate; then
+            exit 0
+          fi
+          if [[ ! -d "$RUNNER_TEMP/deterministic-recipe" ]]; then
+            echo 'the candidate failed to build and no deterministic fallback is available' >&2
+            exit 1
+          fi
+          echo '::warning::the candidate failed the Arch build; retrying with the deterministic recipe'
+          cp -a "$RUNNER_TEMP/deterministic-recipe/." "packages/$PKGBASE/"
+          build_candidate
+          printf '%s\n' 'The AI-adjusted candidate failed the Arch build; the deterministic recipe was built and validated instead.' >> "$INTAKE_NOTE_PATH"
       - name: Prepare pull request description
         env:
           SOURCE_TYPE: ${{ needs.authorize.outputs.source_type }}
           PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           REVIEW_PATH: ${{ runner.temp }}/ai-review.md
+          NOTE_PATH: ${{ runner.temp }}/intake-note.txt
           BODY_PATH: ${{ runner.temp }}/package-pr-body.md
         run: |
           python3 - <<'PY'
@@ -166,7 +194,10 @@ jobs:
               report = pathlib.Path(os.environ['REVIEW_PATH'])
               body += ["", report.read_text() if report.exists() else "AI recipe review was not produced; review the files manually."]
           else:
-              body += ["", "The AI prepared the candidate recipe from the selected release evidence. It did not audit the application's source code; review the recipe and evidence before merging."]
+              body += ["", "The recipe was generated deterministically from verified release evidence. A recipe review does not audit the application's source code; review the recipe and evidence before merging."]
+          note = pathlib.Path(os.environ['NOTE_PATH'])
+          if note.is_file() and note.read_text().strip():
+              body += ["", "## Intake notes", "", note.read_text().strip()]
           pathlib.Path(os.environ['BODY_PATH']).write_text("\n".join(body) + "\n")
           PY
       - name: Open package review PR

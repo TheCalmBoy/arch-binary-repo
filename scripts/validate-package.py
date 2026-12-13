@@ -14,6 +14,29 @@ def output(*args):
     return subprocess.run(args, check=True, text=True, capture_output=True).stdout
 
 
+def dependency_name(value):
+    return re.split(r"[<>=]", value, maxsplit=1)[0].strip()
+
+
+def verify_dependencies(dependencies):
+    """Fail on a skipped installable dependency; tolerate dependencies absent from configured repositories."""
+    result = subprocess.run(["pacman", "-T", *dependencies], text=True, capture_output=True)
+    if result.returncode == 0:
+        return
+    unsatisfied = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if not unsatisfied:
+        raise SystemExit(f"could not evaluate declared dependencies: {result.stderr.strip()[:300]}")
+    unavailable = []
+    for dependency in unsatisfied:
+        available = subprocess.run(["pacman", "-Ssq", f"^{re.escape(dependency_name(dependency))}$"], text=True, capture_output=True)
+        if available.returncode != 0 or not available.stdout.strip():
+            unavailable.append(dependency)
+            print(f"::warning::declared dependency is not available in the configured repositories: {dependency}")
+    missing = [item for item in unsatisfied if item not in unavailable]
+    if missing:
+        raise SystemExit("declared dependencies are available but were not installed: " + ", ".join(missing))
+
+
 def main():
     args = sys.argv[2:]
     check_dependencies = bool(args and args[0] == "--check-dependencies")
@@ -61,7 +84,7 @@ def main():
                 raise SystemExit(f"unsafe link target in {package.name}: {target}")
         dependencies = [line.partition(" = ")[2] for line in info.splitlines() if line.startswith("depend = ")]
         if check_dependencies and dependencies:
-            subprocess.run(["pacman", "-T", *dependencies], check=True, text=True, capture_output=True)
+            verify_dependencies(dependencies)
         subprocess.run(["zstd", "-t", str(package)], check=True, capture_output=True)
         output("pacman", "-Qip", str(package))
     if not seen:

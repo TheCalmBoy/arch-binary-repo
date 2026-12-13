@@ -118,6 +118,16 @@ def update_package(folder, data):
         "PKGBUILD SHA-256",
     )
 
+    source_line = re.search(r"(?m)^source=\(([^\n]*)\)$", pkgbuild)
+    if source_line and "$" not in source_line.group(1) and data.get("srcinfo_source"):
+        new_source = data["srcinfo_source"].format(pkgver=version, tag=tag)
+        pkgbuild = replace_one(
+            pkgbuild,
+            r"^source=\([^\n]*\)$",
+            lambda _: f"source=('{new_source}')",
+            "PKGBUILD source",
+        )
+
     tag_variable = data.get("tag_variable")
     if tag_variable:
         prefix = data.get("tag_variable_strip_prefix", "")
