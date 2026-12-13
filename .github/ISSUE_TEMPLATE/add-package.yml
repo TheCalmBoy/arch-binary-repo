@@ -10,7 +10,7 @@ body:
     id: pkgbase
     attributes:
       label: Package name
-      description: Desired Arch package base name.
+      description: Choose the name before the suffix; every package in this repository uses the -bin suffix.
       placeholder: example-bin
     validations:
       required: true

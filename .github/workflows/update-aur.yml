@@ -16,13 +16,13 @@ jobs:
   update:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Refresh tracked AUR snapshots without executing recipes
         run: python3 scripts/catalog.py && python3 scripts/sync-aur.py
       - name: Open or update recipe review PR
-        uses: peter-evans/create-pull-request@v7
+        uses: peter-evans/create-pull-request@v8
         with:
           branch: automation/aur-recipe-updates
           delete-branch: true

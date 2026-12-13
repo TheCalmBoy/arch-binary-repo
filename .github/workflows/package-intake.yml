@@ -22,7 +22,7 @@ jobs:
       source_type: ${{ steps.fields.outputs.source_type }}
       aur_name: ${{ steps.fields.outputs.aur_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - id: fields
@@ -59,7 +59,7 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Import AUR recipe snapshot
@@ -106,7 +106,7 @@ jobs:
           python3 scripts/validate-ai-patch.py "$PKGBASE" "$RESPONSE_PATH" "$EVIDENCE_PATH"
           git diff --check
       - name: Open package review PR
-        uses: peter-evans/create-pull-request@v7
+        uses: peter-evans/create-pull-request@v8
         with:
           token: ${{ github.token }}
           branch: package-intake/issue-${{ github.event.issue.number }}

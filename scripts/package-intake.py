@@ -88,6 +88,8 @@ def main():
     pkgbase = request["pkgbase"]
     if not NAME.fullmatch(pkgbase):
         raise SystemExit("invalid package name")
+    if not pkgbase.endswith("-bin"):
+        raise SystemExit("package name must end in -bin")
     if request["source_type"] == "AUR package":
         aur = request["aur_name"] or pkgbase
         if not NAME.fullmatch(aur) or aur != pkgbase:

@@ -22,8 +22,8 @@ def main():
     if len(sys.argv) < 3 or not args:
         raise SystemExit("usage: validate-package.py EXPECTED-PKGBASE [--check-dependencies] PACKAGE...")
     expected = sys.argv[1]
-    if not NAME.fullmatch(expected):
-        raise SystemExit("invalid expected pkgbase")
+    if not NAME.fullmatch(expected) or not expected.endswith("-bin"):
+        raise SystemExit("expected pkgbase must end in -bin")
     seen = set()
     for package in map(Path, args):
         info = output("bsdtar", "-xOf", str(package), ".PKGINFO")
@@ -36,7 +36,8 @@ def main():
         name = metadata.get("pkgname", [""])[0]
         arch = metadata.get("arch", [""])[0]
         version = metadata.get("pkgver", [""])[0]
-        if pkgbase != expected or not NAME.fullmatch(name) or arch not in {"x86_64", "any"} or not version:
+        if (pkgbase != expected or not NAME.fullmatch(name) or not name.endswith("-bin")
+                or arch not in {"x86_64", "any"} or not version):
             raise SystemExit(f"invalid metadata in {package.name}: pkgbase={pkgbase!r}, pkgname={name!r}, arch={arch!r}")
         if name in seen:
             raise SystemExit(f"duplicate package name: {name}")

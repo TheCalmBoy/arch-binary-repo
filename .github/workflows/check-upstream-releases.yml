@@ -23,7 +23,7 @@ jobs:
       changed: ${{ steps.check.outputs.changed }}
       matrix: ${{ steps.check.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - id: check
@@ -39,7 +39,7 @@ jobs:
           matrix=$(printf '%s\n' "$packages" | python3 -c 'import json,sys; print(json.dumps({"include":[{"pkgbase":x.strip()} for x in sys.stdin if x.strip()]}))')
           echo 'changed=true' >> "$GITHUB_OUTPUT"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: steps.check.outputs.changed == 'true'
         with:
           name: deterministic-upstream-patch
@@ -61,10 +61,10 @@ jobs:
       max-parallel: 4
       matrix: ${{ fromJSON(needs.update.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: deterministic-upstream-patch
       - name: Apply exact release update and build package
@@ -80,7 +80,7 @@ jobs:
           set -e
           if [ "$result" -eq 0 ]; then echo success > "build-logs/$PKGBASE.status"; else echo failure > "build-logs/$PKGBASE.status"; fi
           exit "$result"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: upstream-build-${{ matrix.pkgbase }}
@@ -101,13 +101,13 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.update.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: deterministic-upstream-patch
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: upstream-build-*
           path: build-logs
@@ -176,7 +176,7 @@ jobs:
           python3 scripts/catalog.py >/dev/null
       - name: Open human review PR for recipe repair
         if: steps.need.outputs.required == 'true' && steps.existing.outputs.open != 'true' && steps.repair.outcome == 'success'
-        uses: peter-evans/create-pull-request@v7
+        uses: peter-evans/create-pull-request@v8
         with:
           token: ${{ github.token }}
           branch: automation/upstream-recipe-repair-${{ matrix.pkgbase }}
@@ -196,12 +196,12 @@ jobs:
       contents: write
       actions: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
           persist-credentials: true
           token: ${{ github.token }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: deterministic-upstream-patch
       - name: Commit verified deterministic update

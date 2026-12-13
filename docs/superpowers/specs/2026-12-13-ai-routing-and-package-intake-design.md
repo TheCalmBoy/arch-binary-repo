@@ -61,6 +61,13 @@ Make package requests start processing as soon as a trusted maintainer submits t
 - **Writes:** A status update on the issue and a review PR for a new recipe or AI-authored structural change. A new package is not published until a maintainer merges the reviewed recipe; the normal main-branch build/publish run then publishes it.
 - **Stops:** Duplicate request, untrusted requester, absent verifiable source, invalid patch, failed validation/build, or exhausted AI retries. These produce a clear issue update and do not publish.
 
+### Binary package naming
+
+- New package bases and published package names must end in `-bin`; the name before that suffix remains user-selected in the GitHub issue form.
+- AUR intake accepts only AUR package names whose package base ends in `-bin`. GitHub release intake validates the requested package base before collecting upstream evidence.
+- Rename the existing Flectar package from `flectar-mail` to `flectar-mail-bin`. The new recipe declares the old name as provided, conflicting, and replaced so pacman can transition installed clients.
+- During publication, remove packages listed in the new package's `replaces` metadata from the signed database and delete their old Release assets after the new database passes the existing verification step. Keep the existing recovery snapshot behavior for these removals.
+
 ### Daily maintenance and updates
 
 - **Trigger:** The Cloudflare heartbeat Worker sends one `repository_dispatch` event per UTC day. Manual dispatch remains available.

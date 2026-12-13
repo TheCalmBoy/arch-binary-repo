@@ -15,6 +15,7 @@
 - Keep the package build runner unprivileged and free of Cloudflare credentials, repository write credentials, and the repository signing key.
 - Store Cloudflare account tokens as numbered Worker secrets, with count and order driven by an ordered `CF_ACCOUNT_IDS` JSON secret of up to 100 unique IDs; require Workers AI access and Account Analytics Read.
 - Query account analytics in batches of five, with at most 100 configured accounts.
+- Require every package base and published package name to end in `-bin`; preserve a pacman migration path for the existing Flectar package rename.
 - Query each account's current UTC-day Neuron total and derive remaining allowance from that account's configured cap; never infer that an analytics error means zero usage.
 - Use Durable Object reservations while inference is in flight; mark an account `analytics-pending` after a call and do not select it again until analytics advances.
 - Treat issue bodies and upstream content as untrusted; allow AI patches only under `packages/<pkgbase>/` with bounded input/output and at most one correction attempt.
@@ -43,10 +44,13 @@
 - `.github/workflows/update-aur.yml` — AUR/manual maintenance triggers and safe handling of recipe snapshot changes.
 - `.github/workflows/check-upstream-releases.yml` — daily maintenance dispatch support and exact deterministic update behavior.
 - `scripts/package-intake.py` — validate request fields, gather bounded upstream evidence, choose existing official/AUR recipe references, and prepare a package candidate.
+- `scripts/catalog.py`, `scripts/add-aur-package.py`, and `scripts/validate-package.py` — enforce the binary package naming rule across intake, catalog, and built artifacts.
 - `scripts/validate-ai-patch.py` — enforce router response shape, package path allowlist, and patch size before application.
 - `scripts/check-upstream-releases.py` — keep exact version, tag, asset, checksum, and metadata updates limited to configured fields.
 - `scripts/publish-repository.sh` or a focused helper — add post-upload signature/database verification and recovery handling without changing package-signing boundaries.
 - `README.md` — issue-form onboarding, direct-commit versus PR behavior, router/heartbeat setup, and failure recovery.
+- `packages/flectar-mail-bin/` — renamed Flectar package with pacman `provides`/`conflicts`/`replaces` metadata.
+- `scripts/publish-repository.sh` and `.github/workflows/build-publish.yml` — remove replaced packages from the signed database and, after database verification, from the Release assets.
 
 ## Tasks
 
@@ -88,6 +92,7 @@
 - [ ] Implement deterministic request parsing and bounded upstream collection. Prefer an official upstream PKGBUILD, then use AUR as reference, then use constrained templates; do not execute fetched PKGBUILDs during collection.
 - [ ] Restrict fetches to HTTPS; reject localhost, private/reserved IPs, and redirects to those ranges; enforce response-size and timeout limits to prevent an issue URL from turning the runner into an SSRF/download sink.
 - [ ] Call the router only when deterministic recipe inputs are insufficient; validate response schema, path allowlist, and patch size before applying it.
+- [ ] Require the issue-selected package base to end in `-bin`; for AUR intake, also require it to match the selected AUR package base.
 - [ ] Run existing source, `.SRCINFO`, package build, archive-path, metadata, and signature-independent checks in secretless jobs; open a review PR for a new recipe or AI structural change.
 - [ ] Update the issue with queued/running/review-needed/failed status and exact retry guidance; verify trigger and permission logic by inspecting workflow expressions and job permissions.
 
@@ -110,6 +115,19 @@
 - [ ] Retain package assets until the database update succeeds; document the manual recovery path for a partial multi-asset Release update.
 - [ ] Pin third-party Actions to reviewed commit SHAs and the Arch image to a reviewed digest as a separate hardening change in the same patch set only if those versions can be verified.
 - [ ] Document all non-secret setup values, Worker secret names, GitHub secrets/permissions, trusted issue submitter policy, daily quota behavior, and troubleshooting.
+
+### Task 7: Enforce the binary package naming policy
+
+**Files:** `.github/ISSUE_TEMPLATE/add-package.yml`, `scripts/package-intake.py`, `scripts/add-aur-package.py`, `scripts/catalog.py`, `scripts/validate-package.py`, `scripts/publish-repository.sh`, `.github/workflows/build-publish.yml`, `packages/flectar-mail/`, `README.md`, and the spec.
+
+**Interface:** Issue-selected package bases, catalog entries, and produced package names must use the `-bin` suffix. Renamed packages declare pacman transition metadata; the publisher removes the replaced package from the repository database and then removes its flat Release assets after the new signed database is verified.
+
+- [ ] Validate `-bin` for the issue package base, AUR package base, catalog `pkgbase`, each output `pkgname`, and built `.PKGINFO`.
+- [ ] Rename `packages/flectar-mail/` to `packages/flectar-mail-bin/`; set `pkgname=flectar-mail-bin`, keep the upstream `.deb` source unchanged, and provide the old name at the current package version while declaring its conflict and replacement.
+- [ ] Have the publisher extract replacement names from the built `.PKGINFO` and remove those old package names and files from the signed database directory.
+- [ ] Use the existing post-verification Release cleanup to delete retired package and signature assets after the new database signature verifies.
+- [ ] Update the issue form and README so they describe a no-clone issue request, variable package names ending in `-bin`, and the one-time Flectar package rename.
+- [ ] Review the diff, check shell/Python syntax and workflow structure, and record the manual package-renaming consequence in the release notes.
 
 ### Task 6: Prepare deployment and repository integration
 
