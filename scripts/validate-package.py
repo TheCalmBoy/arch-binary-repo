@@ -70,6 +70,7 @@ def main():
             path.startswith("/") or ".." in Path(path.removeprefix("./")).parts for path in members
         ):
             raise SystemExit(f"unsafe archive member path in {package.name}")
+        installed = {path.removeprefix("./").rstrip("/") for path in members}
         listing = output("bsdtar", "-tvf", str(package)).splitlines()
         for line in listing:
             if " -> " in line:
@@ -79,8 +80,14 @@ def main():
             else:
                 continue
             member_path = member.split()[-1].removeprefix("./")
+            if target.startswith("/"):
+                # Absolute links are acceptable only when they point at a path this package installs.
+                if posixpath.normpath(target).lstrip("/") not in installed:
+                    raise SystemExit(f"link target leaves the package contents in {package.name}: {member_path} -> {target}")
+                print(f"::warning::absolute symlink inside the package: {member_path} -> {target}")
+                continue
             resolved = posixpath.normpath(posixpath.join(posixpath.dirname(member_path), target))
-            if target.startswith("/") or resolved == ".." or resolved.startswith("../"):
+            if resolved == ".." or resolved.startswith("../"):
                 raise SystemExit(f"unsafe link target in {package.name}: {target}")
         dependencies = [line.partition(" = ")[2] for line in info.splitlines() if line.startswith("depend = ")]
         if check_dependencies and dependencies:
