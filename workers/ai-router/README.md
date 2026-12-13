@@ -1,6 +1,6 @@
 # Arch package AI router
 
-This Worker is an optional, bounded repair helper. Deterministic version checks, checksum verification, package builds, signing, and publishing do not depend on it.
+This Worker is an optional, bounded package repair and recipe review helper. Deterministic version checks, checksum verification, package builds, signing, and publishing do not depend on it.
 
 ## Endpoints
 
@@ -44,6 +44,8 @@ The analytics query uses the Workers AI `aiInferenceAdaptiveGroups` dataset and 
 ## Secrets and deployment
 
 Never commit account tokens or the GitHub-to-Worker bearer secret. Rotate any token that has been pasted into a chat or source file before using it here.
+
+The repository's GitHub Actions workflow automatically deploys this Worker when files under `workers/ai-router/` change on `main`. Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as repository Actions secrets. The token needs Workers Scripts Edit on this account and any additional permissions required by the Durable Object binding/migration. The workflow can also be run manually from Actions.
 
 1. Authenticate Wrangler with a narrowly scoped Cloudflare API token in the environment variable `CLOUDFLARE_API_TOKEN` (Workers Scripts Edit for the router account).
 2. Deploy from this directory:
