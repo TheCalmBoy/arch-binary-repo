@@ -157,8 +157,7 @@ jobs:
         run: |
           set -euo pipefail
           build_candidate() {
-            local preflight="$RUNNER_TEMP/package-preflight"
-            rm -rf "$preflight"
+            local preflight="$RUNNER_TEMP/package-preflight-$1"
             mkdir -p "$preflight/packages/$PKGBASE" "$preflight/scripts"
             cp -a "packages/$PKGBASE/." "$preflight/packages/$PKGBASE/"
             cp scripts/build-package.sh scripts/validate-package.py "$preflight/scripts/"
@@ -167,7 +166,7 @@ jobs:
               --env GITHUB_WORKSPACE=/workspace \
               archlinux:base-devel bash scripts/build-package.sh "$PKGBASE"
           }
-          if build_candidate; then
+          if build_candidate first; then
             exit 0
           fi
           if [[ ! -d "$RUNNER_TEMP/deterministic-recipe" ]]; then
@@ -176,7 +175,7 @@ jobs:
           fi
           echo '::warning::the candidate failed the Arch build; retrying with the deterministic recipe'
           cp -a "$RUNNER_TEMP/deterministic-recipe/." "packages/$PKGBASE/"
-          build_candidate
+          build_candidate fallback
           printf '%s\n' 'The AI-adjusted candidate failed the Arch build; the deterministic recipe was built and validated instead.' >> "$INTAKE_NOTE_PATH"
       - name: Prepare pull request description
         env:
