@@ -1,5 +1,9 @@
 name: Build and publish Arch repository
 
+concurrency:
+  group: personal-arch-repository-publish
+  cancel-in-progress: false
+
 on:
   push:
     branches: [main]
@@ -51,7 +55,7 @@ jobs:
       - name: Check whether this recipe needs a build
         id: decision
         env:
-          REPO_BASE_URL: ${{ vars.REPO_BASE_URL || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
+          REPO_BASE_URL: ${{ vars.REPO_BASE_URL || format('https://github.com/{0}/releases/download/{1}', github.repository, vars.REPO_RELEASE_TAG || 'repository') }}
           FORCE_BUILD: ${{ inputs.force || false }}
         run: |
           set +e
@@ -87,6 +91,8 @@ jobs:
       needs.catalog.outputs.has_packages == 'true' && needs.build.result != 'cancelled'
     runs-on: ubuntu-latest
     container: archlinux:base-devel
+    permissions:
+      contents: write
     outputs:
       published: ${{ steps.publish.outputs.published }}
     steps:
@@ -94,7 +100,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Prepare publisher tools
-        run: pacman -Syu --noconfirm --needed gnupg python
+        run: pacman -Syu --noconfirm --needed gnupg python github-cli
       - uses: actions/download-artifact@v4
         with:
           path: incoming
@@ -105,9 +111,32 @@ jobs:
         env:
           REPO_GPG_PRIVATE_KEY: ${{ secrets.REPO_GPG_PRIVATE_KEY }}
           REPO_GPG_KEY_ID: ${{ vars.REPO_GPG_KEY_ID }}
-          REPO_BASE_URL: ${{ vars.REPO_BASE_URL || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
+          REPO_BASE_URL: ${{ vars.REPO_BASE_URL || format('https://github.com/{0}/releases/download/{1}', github.repository, vars.REPO_RELEASE_TAG || 'repository') }}
           REPO_NAME: ${{ vars.REPO_NAME || 'myrepo' }}
+          REPO_RELEASE_TAG: ${{ vars.REPO_RELEASE_TAG || 'repository' }}
+          GH_TOKEN: ${{ github.token }}
         run: bash scripts/publish-repository.sh
+      - name: Publish repository assets to GitHub Releases
+        if: steps.publish.outputs.published == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_RELEASE_TAG: ${{ vars.REPO_RELEASE_TAG || 'repository' }}
+          REPO_NAME: ${{ vars.REPO_NAME || 'myrepo' }}
+        run: |
+          gh release view "$REPO_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$REPO_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "Pacman repository" --notes "Signed x86_64 Arch package repository."
+          shopt -s nullglob
+          packages=(repository/*.pkg.tar.zst)
+          signatures=(repository/*.pkg.tar.zst.sig)
+          gh release upload "$REPO_RELEASE_TAG" "${packages[@]}" "${signatures[@]}" \
+            --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$REPO_RELEASE_TAG" \
+            "repository/$REPO_NAME.db.tar.zst" "repository/$REPO_NAME.db.tar.zst.sig" \
+            "repository/$REPO_NAME.db" "repository/$REPO_NAME.db.sig" \
+            "repository/$REPO_NAME.files" "repository/$REPO_NAME.files.sig" \
+            site/status.json site/repo-key.asc \
+            --repo "$GITHUB_REPOSITORY" --clobber
       - uses: actions/upload-pages-artifact@v3
         if: steps.publish.outputs.published == 'true'
         with:

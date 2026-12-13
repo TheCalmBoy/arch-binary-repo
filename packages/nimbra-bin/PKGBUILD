@@ -1,0 +1,30 @@
+# Maintainer: Nimbra <hello@nimbra.me>
+# Adapted from the official release PKGBUILD for this x86_64-only repository.
+pkgname=nimbra-bin
+pkgver=0.1.60
+pkgrel=1
+pkgdesc="A calm, fast email client"
+arch=('x86_64')
+url="https://nimbra.me"
+license=('MIT')
+depends=('glibc' 'libgcc' 'webkit2gtk-4.1' 'gtk3' 'libsoup3' 'glib2' 'cairo' 'pango'
+         'gdk-pixbuf2' 'libxkbcommon' 'libxkbcommon-x11' 'libxcb' 'openssl-3' 'freetype2'
+         'fontconfig' 'vulkan-icd-loader' 'hicolor-icon-theme')
+optdepends=('vulkan-driver: drawing on the GPU'
+            'org.freedesktop.secrets: keeping sign-ins (GNOME Keyring, KWallet)')
+options=('!strip' '!debug')
+source=("https://github.com/nimbra-mail/desktop/releases/download/v${pkgver}/nimbra-${pkgver}-linux-x86_64.tar.gz")
+sha256sums=('56086ae97934b46dd6dd0f0e46794d9054ef997bbe862324507030be8dbd0047')
+
+package() {
+  cd "nimbra-${pkgver}-linux-x86_64"
+  install -Dm755 bin/nimbra "$pkgdir/usr/bin/nimbra"
+  install -Dm755 bin/nimbra-mcp "$pkgdir/usr/bin/nimbra-mcp"
+  install -Dm644 share/applications/com.riangle.nimbra.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 share/metainfo/com.riangle.nimbra.metainfo.xml -t "$pkgdir/usr/share/metainfo"
+  local icon
+  for icon in share/icons/hicolor/*/apps/com.riangle.nimbra.png; do
+    install -Dm644 "$icon" "$pkgdir/usr/$icon"
+  done
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+}

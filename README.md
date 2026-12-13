@@ -1,6 +1,6 @@
 # Personal Arch Linux Binary Repository
 
-This repository is a GitHub Actions template for building x86_64 Arch packages and publishing them as a signed pacman repository on GitHub Pages. It starts with an empty package catalog because no package names were specified.
+This repository builds x86_64 Arch packages and publishes the signed pacman repository as assets on a fixed GitHub Release. GitHub Pages serves a small status dashboard; package downloads use GitHub Releases so they do not consume the Pages bandwidth quota.
 
 ## What it automates
 
@@ -8,17 +8,17 @@ This repository is a GitHub Actions template for building x86_64 Arch packages a
 - Checks AUR snapshots daily and opens a pull request when a recipe changes.
 - Builds each changed package in its own short-lived Arch Linux container as an unprivileged user, with no GitHub token or signing key available to the package build.
 - Continues other package builds if one fails. Successful updates can publish while failed packages retain their prior published version.
-- Validates package metadata and archive paths, signs successful packages, updates the repo database, generates a dashboard, and deploys a single GitHub Pages artifact.
+- Validates package metadata and archive paths, signs successful packages, updates the repo database, uploads package assets to a fixed GitHub Release, and deploys the small dashboard to GitHub Pages.
 - Skips a build when its committed recipe hash matches the published status record.
 
 The project intentionally does not guess how to turn any arbitrary upstream release into a correct Arch package. A package name alone does not say where its binary lives, how it should be installed, which shared libraries it needs, or how the upstream verifies releases. Use a reviewed AUR PKGBUILD or maintain a custom PKGBUILD for those cases. The current build path supports dependencies available from the standard Arch repositories; packages depending on other AUR packages need those dependencies packaged separately before they can build. Daily update checks compare AUR recipe snapshots and package versions; they do not poll arbitrary GitHub tags or floating upstream Git commits for custom recipes.
 
 ## First-time setup
 
-1. Create a **public** GitHub repository from these files. GitHub Pages is available on GitHub Free for public repositories. In **Settings → Pages**, choose **GitHub Actions** as the publishing source.
+1. Create a **public** GitHub repository from these files. GitHub Pages is used only for the small dashboard and is available on GitHub Free for public repositories. In **Settings → Pages**, choose **GitHub Actions** as the publishing source. Pacman downloads packages and database files from GitHub Release assets.
 2. Create a dedicated GPG signing key for this repository. Store the private key in the Actions secret `REPO_GPG_PRIVATE_KEY` and its full key ID in the Actions variable `REPO_GPG_KEY_ID`. The workflow expects an unattended key; use a key dedicated to this repo, keep it out of the source tree, and protect the GitHub account and repository settings. Do not reuse your personal signing key.
-3. Optionally add the Actions variable `REPO_NAME` (default: `myrepo`) and `REPO_BASE_URL` (defaults to `https://OWNER.github.io/REPOSITORY`). `REPO_NAME` is the pacman section name and must not contain spaces. `REPO_BASE_URL` is useful for a custom Pages domain.
-4. Confirm the repository's default branch is named `main`, or update the workflow branch filters to match it. Allow Actions to create pull requests: **Settings → Actions → General → Workflow permissions → Read and write permissions**. The build workflow itself still declares read-only permissions; only the AUR update workflow requests write access.
+3. Optionally add the Actions variables `REPO_NAME` (default: `myrepo`), `REPO_RELEASE_TAG` (default: `repository`), and `REPO_BASE_URL` (defaults to `https://github.com/OWNER/REPOSITORY/releases/download/repository`). `REPO_NAME` is the pacman section name; `REPO_RELEASE_TAG` is the stable release tag that holds repository assets. `REPO_BASE_URL` can override the default asset URL.
+4. Confirm the repository's default branch is named `main`, or update the workflow branch filters to match it. Allow Actions to create pull requests: **Settings → Actions → General → Workflow permissions → Read and write permissions**. Package build jobs get read-only access; the publishing job gets write access to update the fixed Release, and the AUR update workflow requests write access to open review PRs.
 5. Add a reviewed package, then merge it to `main`. The first successful workflow publishes the package repository.
 
 For example, create an unattended dedicated key locally and upload the private export directly to GitHub Secrets with the GitHub CLI (the key is never written to this repository):
@@ -49,6 +49,10 @@ The catalog's optional `acquisition` field sets the dashboard category to `upstr
 
 `packages/flectar-mail/` repackages Flectar's official x86_64 `.deb` into a native Arch package. The PKGBUILD verifies the upstream SHA-256 and extracts the Debian data archive into the Arch package root; it does not run debtap or execute Debian maintainer scripts. The Debian control dependencies were mapped to Arch packages and the Secret Service/keyring is documented as an optional dependency. This tracks the current upstream release pin; update the version, release tag, asset URL, and SHA-256 together when Flectar publishes another release.
 
+### Included package: Nimbra Mail
+
+`packages/nimbra-bin/` adapts Nimbra's official release PKGBUILD for this repository's x86_64 catalog. It builds from Nimbra's official Linux tarball, verifies its published SHA-256, and preserves the upstream Arch dependency list and desktop integration. Nimbra 0.1.60 is pinned; update `pkgver` and the matching checksum when upstream publishes another release. Client machines do not need Nimbra's separate package repository.
+
 To maintain a non-AUR package, create `packages/<pkgbase>/package.toml` with:
 
 ```toml
@@ -60,10 +64,10 @@ Add a reviewed `PKGBUILD` and matching `.SRCINFO`. Do not generate or refresh `.
 
 ## Install from CachyOS / Arch
 
-Import the public repository key shown on the Pages site and locally trust it once:
+Import the public repository key from the fixed GitHub Release and locally trust it once:
 
 ```bash
-curl -fsS https://OWNER.github.io/REPOSITORY/repo-key.asc -o /tmp/myrepo-key.asc
+curl -fsS https://github.com/OWNER/REPOSITORY/releases/download/repository/repo-key.asc -o /tmp/myrepo-key.asc
 sudo pacman-key --add /tmp/myrepo-key.asc
 sudo pacman-key --lsign-key FULL_KEY_ID
 ```
@@ -73,7 +77,7 @@ Add this section to `/etc/pacman.conf`, replacing the URL and section name as ne
 ```ini
 [myrepo]
 SigLevel = Required DatabaseOptional
-Server = https://OWNER.github.io/REPOSITORY/$arch
+Server = https://github.com/OWNER/REPOSITORY/releases/download/repository
 ```
 
 Then install and update normally:
@@ -87,17 +91,17 @@ Do not set `TrustAll`. A repository package signature is checked against the loc
 
 ## Failure and retention behavior
 
-Build jobs are independent and use `fail-fast: false`. If one fails, other configured packages still build. The publisher restores the live repository and verifies its existing package and database signatures before applying successful package updates. A failed package's last known-good version stays in the database. If the repository cannot be restored or any new package fails validation/signing, the Pages artifact is not deployed; GitHub Pages continues serving the previous deployment.
+Build jobs are independent and use `fail-fast: false`. If one fails, other configured packages still build. The publisher restores the live repository and verifies its existing package and database signatures before applying successful package updates. A failed package's last known-good version stays in the database. New package assets are uploaded before the repository database assets. GitHub Release assets update one at a time, so a client refreshing during the short publish window may need to retry. The Pages dashboard deploys separately and contains no package archives.
 
 Daily builds compare each recipe hash and latest AUR version with the deployed `status.json`. Use **Actions → Build and publish Arch repository → Run workflow → force** to rebuild all configured packages. Per-package build logs are retained as workflow artifacts for 14 days; failed builds also appear in the Actions run, while failed packages retain their last published version.
 
-GitHub Pages is suitable for a small personal repository, not unlimited package hosting. GitHub currently documents a 1 GB maximum published site size and a soft 100 GB monthly bandwidth limit; move package files to another static host or GitHub Releases if the repository approaches those limits. [GitHub Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
+GitHub Pages has a 1 GB maximum published site size and a soft 100 GB monthly bandwidth limit. Here, Pages carries only the small dashboard; GitHub Release assets carry package downloads. GitHub documents Releases as an alternative when Pages quotas become a concern, but does not promise unlimited bandwidth. [GitHub Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
 
 ## Prior art considered
 
 - [Chaotic-AUR](https://github.com/chaotic-aur/packages) demonstrates scheduled package builds, source tracking, build state, and review PRs for major PKGBUILD changes. It is a large multi-service build system whose main CI lives on GitLab; its GitHub packages mirror is GPL-3.0. That is more infrastructure than a personal GitHub Actions repo needs. Its old [pkgbuilds v4 list](https://github.com/chaotic-aur/pkgbuilds) was archived in February 2024, so it is not used as a live workflow dependency.
 - [pacman-repo-builder](https://github.com/pacman-repo-builder/pacman-repo-builder) already handles dependency ordering and per-package failure policy for collections of PKGBUILDs. It is GPL-3.0 and explicitly expects a Docker container; its documented container flow patches makepkg so it can run as root. The [companion GitHub Action](https://github.com/pacman-repo-builder/action) is MIT licensed. This template uses native makepkg/repo-add commands instead because keeping untrusted PKGBUILDs unprivileged is a core goal, and the initial catalog does not need a large package orchestration layer.
 - Arch's documented packaging flow uses makepkg-produced packages and recommends clean build environments; [package signing](https://wiki.archlinux.org/title/Pacman/Package_signing) is how clients verify package origin. This implementation uses a fresh Arch container per package and separates signing from the build job.
-- [GitHub's Pages Actions workflow](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages) supports building and deploying a static site from a workflow, which lets the repository and dashboard publish together as one artifact.
+- GitHub Pages deploys the small dashboard. GitHub Release assets provide the stable, public file URLs pacman needs for package and database downloads without sending those large files through Pages.
 
 The scaffold scripts and workflows are MIT licensed. Third-party PKGBUILDs, patches, and packaged software retain their own licenses.

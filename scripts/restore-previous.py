@@ -35,7 +35,7 @@ def main():
     db_name = f"{repo_name}.db.tar.zst"
     db_path = destination / db_name
     try:
-        with get(f"{base_url}/x86_64/{encoded_name}.db.tar.zst") as response:
+        with get(f"{base_url}/{encoded_name}.db.tar.zst") as response:
             db_path.write_bytes(response.read())
     except urllib.error.HTTPError as error:
         if error.code == 404:
@@ -48,7 +48,7 @@ def main():
             print("No previous repository state found; creating the first version.")
             return
         raise
-    with get(f"{base_url}/x86_64/{encoded_name}.db.tar.zst.sig") as response:
+    with get(f"{base_url}/{encoded_name}.db.tar.zst.sig") as response:
         (destination / f"{db_name}.sig").write_bytes(response.read())
     subprocess.run(["gpg", "--batch", "--verify", f"{db_path}.sig", str(db_path)], check=True)
     listing = subprocess.run(["bsdtar", "-xOf", str(db_path)], check=True, capture_output=True, text=True).stdout
@@ -59,7 +59,7 @@ def main():
         package = destination / filename
         signature = destination / f"{filename}.sig"
         for target in (package, signature):
-            with get(f"{base_url}/x86_64/{urllib.parse.quote(target.name)}") as response:
+            with get(f"{base_url}/{urllib.parse.quote(target.name)}") as response:
                 target.write_bytes(response.read())
         subprocess.run(["gpg", "--batch", "--verify", str(signature), str(package)], check=True)
     status_path = destination.parent / "status.json"
