@@ -35,7 +35,7 @@ The maintained review checklist is in [`docs/agent-guides/arch-binary-package-re
 The router supports up to 100 accounts and checks analytics in batches of five to stay below the Worker outgoing-connection limit. Configure accounts with matching indexed bindings (`CF_ACCOUNT_ID_1` and secret `CF_API_TOKEN_1`, and so on). The older `CF_ACCOUNT_IDS` JSON array format is still accepted when no indexed account IDs are present:
 
 - `CF_ACCOUNT_ID_1` through `CF_ACCOUNT_ID_100`: one account ID per variable. Account IDs are not credentials.
-- `CF_API_TOKEN_1` through `CF_API_TOKEN_100`: matching Worker **secrets**, not plain-text variables. Each token needs permission to invoke Workers AI and **Account Analytics Read**.
+- `CF_API_TOKEN_1` through `CF_API_TOKEN_100`: matching Worker variables. Each token needs permission to invoke Workers AI and **Account Analytics Read**.
 
 Analytics is the usage source. The router queries the current UTC day and calculates `max(0, daily_cap - totalNeurons)` separately for each account. The default cap is 10,000 Neurons per account per day. Set `DAILY_NEURON_CAP_1`, `DAILY_NEURON_CAP_2`, etc. as Worker variables only when a particular account has a different allowance; otherwise the optional shared `DAILY_NEURON_CAP` default applies. Account balances are never combined into one assumed balance. Each ID and token must use the same index. Duplicate IDs and malformed values are rejected.
 
@@ -49,7 +49,9 @@ Never commit account tokens or the GitHub-to-Worker bearer secret. Rotate any to
 
 The repository's GitHub Actions workflow automatically deploys this Worker when files under `workers/ai-router/` change on `main`. Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as repository Actions secrets. The token needs Workers Scripts Edit on this account and any additional permissions required by the Durable Object binding/migration. The workflow can also be run manually from Actions.
 
-These two GitHub Actions secrets only authorize deployment; they are not copied into the Worker runtime. `AI_ROUTER_AUTH` and each numbered `CF_API_TOKEN_*` must be Worker secrets. Account IDs can be Worker variables. Wrangler normally replaces dashboard variables during deploy; this Worker sets `keep_vars = true` so those dashboard variables persist. Worker secrets are preserved by deployment unless explicitly deleted. If `/v1/status` reports no configured accounts, check the bindings on the exact Worker and Cloudflare account that serves the router URL.
+These two GitHub Actions secrets only authorize deployment; they are not copied into the Worker runtime. `AI_ROUTER_AUTH` remains a Worker secret. Account IDs and numbered `CF_API_TOKEN_*` values are Worker variables by choice, so their values are visible in Cloudflare settings. Wrangler normally replaces dashboard variables during deploy; this Worker sets `keep_vars = true` so they persist. If `/v1/status` reports no configured accounts, check the bindings on the exact Worker and Cloudflare account that serves the router URL.
+
+If an earlier Wrangler deployment already removed the indexed variables, run the manual `Restore AI router account variables` workflow from GitHub Actions. It finds the newest prior Worker version with a complete indexed list, restores those variables, replaces the one-account binding created during setup, and removes the obsolete `CF_ACCOUNT_IDS` secret. It masks recovered values in the workflow log.
 
 1. Authenticate Wrangler with a narrowly scoped Cloudflare API token in the environment variable `CLOUDFLARE_API_TOKEN` (Workers Scripts Edit for the router account).
 2. Deploy from this directory:
@@ -67,7 +69,7 @@ These two GitHub Actions secrets only authorize deployment; they are not copied 
    unset router_auth
    ```
 
-4. Set each account ID as a Worker variable and its matching `CF_API_TOKEN_N` as a Worker secret. Use tokens scoped to their respective accounts, with only Workers AI invocation and Account Analytics Read. An account whose matching token is missing remains visible as `not_configured`.
+4. Set each account ID and its matching `CF_API_TOKEN_N` as Worker variables. Use tokens scoped to their respective accounts, with only Workers AI invocation and Account Analytics Read. An account whose matching token is missing remains visible as `not_configured`.
 5. Check `GET /health`, then call authenticated `GET /v1/status` and confirm each configured account shows a fresh analytics reading before enabling AI intake. The response includes `account_count`.
 
 `wrangler deploy --dry-run` checks the bundle and Durable Object binding without deploying. The Worker logs request IDs, account aliases, and error categories only; do not add authorization headers, prompts, source files, or model output to logs.
