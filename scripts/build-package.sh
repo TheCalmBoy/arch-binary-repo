@@ -16,7 +16,7 @@ retry() {
   done
 }
 
-retry pacman -Syu --noconfirm --needed base-devel git
+retry pacman -Syu --noconfirm --needed base-devel git namcap
 useradd --create-home builder 2>/dev/null || true
 work=$(mktemp -d "/tmp/build-${pkgbase}.XXXXXX")
 trap 'rm -rf "$work"' EXIT
