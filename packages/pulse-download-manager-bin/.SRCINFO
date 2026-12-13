@@ -1,0 +1,24 @@
+pkgbase = pulse-download-manager-bin
+	pkgdesc = Pulse is a cross-platform download manager for direct links, YouTube videos, torrents and FTP transfers.
+	pkgver = 1.0.68
+	pkgrel = 1
+	url = https://github.com/TheGreatAzizi/Pulse-Download-Manager
+	arch = x86_64
+	license = GPL-3.0-or-later
+	depends = gtk3
+	depends = libnotify
+	depends = nss
+	depends = libxss
+	depends = libxtst
+	depends = xdg-utils
+	depends = at-spi2-core
+	depends = util-linux
+	depends = libsecret
+	optdepends = libappindicator-gtk3: recommended by upstream
+	source = pulse-download-manager-bin.deb::https://github.com/TheGreatAzizi/Pulse-Download-Manager/releases/download/v1.0.68/Pulse-1.0.68-amd64.deb
+	sha256sums = a23df60f19f11074b6c76d4f0e2f48af3937191e4bc87cd313d86a62c3d165f1
+	noextract = pulse-download-manager-bin.deb
+	options = !strip
+	options = !debug
+
+pkgname = pulse-download-manager-bin
