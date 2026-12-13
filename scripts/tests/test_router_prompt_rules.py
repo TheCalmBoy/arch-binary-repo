@@ -13,12 +13,16 @@ REQUIRED_RULES = {
         "options=(!strip !debug)",
         "chrome-sandbox",
         "Keep the supplied source line's local file name, URL, and checksum unchanged",
+        "elf_evidence",
+        "artifact_ranking carries a note",
+        "foreign_elves",
     ],
     "REVIEW": [
         "Treat shipping the upstream archive itself as a defect",
         "extract only data.tar contents into $pkgdir",
         "unmapped dependencies are reported instead of guessed",
         "options=(!strip !debug)",
+        "dependencies that contradict elf_evidence",
     ],
 }
 

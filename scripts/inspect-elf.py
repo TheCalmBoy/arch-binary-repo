@@ -245,7 +245,7 @@ def _capped(values):
     return items[:MAX_LIST], len(items) > MAX_LIST
 
 
-def summarize_payload(root, paths=None):
+def summarize_payload(root, paths=None, host_arch="x86_64"):
     base = Path(root)
     if not base.exists():
         raise ValueError(f"payload root does not exist: {base}")
@@ -267,16 +267,23 @@ def summarize_payload(root, paths=None):
             "bundled_libraries": [],
             "system_libraries": [],
             "unresolved": [],
+            "foreign_count": 0,
+            "foreign_elves": [],
             "unreadable": _capped(sorted(unreadable))[0],
             "truncated": False,
         }
-    binaries, bundled, system = [], [], []
+    binaries, bundled, system, foreign = [], [], [], []
     bundled_sonames, system_sonames, needed = set(), set(), set()
     for relative, absolute in elves:
         try:
             detail = inspect_elf_detail(absolute)
         except (OSError, ValueError, subprocess.SubprocessError):
             unreadable.append(relative)
+            continue
+        if detail["arch"] != host_arch:
+            # Vendored multi-arch prebuilds never load on this architecture; reporting their
+            # sonames as needed would invent dependencies the package does not have.
+            foreign.append({"path": relative, "arch": detail["arch"]})
             continue
         if detail["type"] == "ET_EXEC" or (detail["type"] == "ET_DYN" and detail["interpreter"]):
             binaries.append({"path": relative, "arch": detail["arch"], "interpreter": detail["interpreter"]})
@@ -294,17 +301,22 @@ def summarize_payload(root, paths=None):
     system_out, system_cut = _capped(sorted(system, key=lambda item: item["path"]))
     needed_out, needed_cut = _capped(sorted(needed))
     unresolved_out, unresolved_cut = _capped(sorted(needed - (bundled_sonames | system_sonames)))
+    foreign_out, foreign_cut = _capped(sorted(foreign, key=lambda item: item["path"]))
     unreadable_out, unreadable_cut = _capped(sorted(unreadable))
     return {
         "available": True,
+        "host_arch": host_arch,
         "elf_count": len(elves),
+        "foreign_count": len(foreign),
+        "foreign_elves": foreign_out,
         "binaries": binaries_out,
         "needed": needed_out,
         "bundled_libraries": bundled_out,
         "system_libraries": system_out,
         "unresolved": unresolved_out,
         "unreadable": unreadable_out,
-        "truncated": any((binaries_cut, bundled_cut, system_cut, needed_cut, unresolved_cut, unreadable_cut)),
+        "truncated": any((binaries_cut, bundled_cut, system_cut, needed_cut, unresolved_cut,
+                          unreadable_cut, foreign_cut)),
     }
 
 

@@ -35,6 +35,39 @@ ACCOUNT_ERRORS = {
     "insufficient_evidence",
 }
 ACCOUNT_ALIAS = re.compile(r"^account-[1-9][0-9]{0,2}$")
+SAFE_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
+
+# Local guidance keyed by validated router states. Router-supplied prose is never
+# echoed: this text lands in a public issue comment.
+GUIDANCE = {
+    "analytics_pending": (
+        "parked because a request outlived its flight window and the Cloudflare usage "
+        "counter has not advanced, so the router cannot prove whether it was billed; "
+        "it clears when the counter advances or at the next UTC day reset"
+    ),
+    "analytics_stale": "the usage snapshot is older than 120 seconds, so spend cannot be verified",
+    "analytics_unavailable": "the Cloudflare usage API did not answer, so spend cannot be verified",
+    "account_busy": "another request holds this account",
+    "capacity": "the provider refused capacity",
+    "quota_exhausted": "the daily neuron cap is reached",
+    "invalid_credentials": "the account id or token was rejected",
+    "invalid_account_configuration": "the configured account ids or tokens are malformed",
+    "invalid_model_json": "the model returned malformed JSON",
+    "invalid_model_output": "the model output failed schema validation",
+    "invalid_patch_content": "the returned patch content was rejected",
+    "invalid_patch_path": "the returned patch touched a disallowed path",
+    "network_uncertain": "the connection failed after the request may have been billed",
+    "provider_error": "the provider returned an error",
+    "request_deadline": "the request ran out of time",
+    "request_in_progress": "an earlier request with this id is still running",
+    "not_configured": "the account has no id or token configured",
+    "no_configured_accounts": "the router has no Cloudflare accounts configured",
+    "insufficient_evidence": "the model judged the supplied evidence insufficient",
+}
+
+
+def safe_timestamp(value):
+    return value if isinstance(value, str) and SAFE_TIMESTAMP.fullmatch(value) else ""
 
 
 def summarize_failure(payload, http_status):
@@ -63,7 +96,31 @@ def summarize_failure(payload, http_status):
                 accounts.append(f"{alias}:{category}")
 
     account_summary = ",".join(accounts) if accounts else "none"
-    return f"AI router HTTP {status}: {error}; retryable={str(retryable).lower()}; accounts={account_summary}"
+    summary = f"AI router HTTP {status}: {error}; retryable={str(retryable).lower()}; accounts={account_summary}"
+
+    extras = []
+    counts, parked = {}, set()
+    for item in payload.get("accounts") or []:
+        if not isinstance(item, dict):
+            continue
+        category = item.get("error")
+        if isinstance(category, str) and category in ACCOUNT_ERRORS:
+            counts[category] = counts.get(category, 0) + 1
+        since = safe_timestamp(item.get("pending_since", ""))
+        if since:
+            parked.add(since)
+    if counts:
+        extras.append("states: " + ", ".join(f"{count}x {kind}" for kind, count in sorted(counts.items())))
+    if parked:
+        extras.append("parked since: " + ", ".join(sorted(parked)[:5]))
+    reset = safe_timestamp(payload.get("next_utc_day_reset", ""))
+    if reset:
+        extras.append("next_utc_day_reset: " + reset)
+    for kind in sorted(counts):
+        guidance = GUIDANCE.get(kind)
+        if guidance:
+            extras.append(f"guidance[{kind}]: {guidance}")
+    return "\n".join([summary] + extras)
 
 
 if __name__ == "__main__":

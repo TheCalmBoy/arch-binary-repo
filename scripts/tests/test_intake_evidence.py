@@ -1,0 +1,82 @@
+import importlib.util
+import sys
+import unittest
+from pathlib import Path
+
+MODULE_PATH = Path(__file__).resolve().parents[1] / "package-intake.py"
+SPEC = importlib.util.spec_from_file_location("package_intake", MODULE_PATH)
+package_intake = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = package_intake
+SPEC.loader.exec_module(package_intake)
+
+artifact_ranking_note = package_intake.artifact_ranking_note
+trim_elf_summary = package_intake.trim_elf_summary
+
+CAPPED = 40
+
+
+def summary(**overrides):
+    data = {
+        "available": True,
+        "host_arch": "x86_64",
+        "elf_count": 24,
+        "foreign_count": 9,
+        "binaries": [{"path": f"usr/bin/tool{index}", "arch": "x86_64"} for index in range(CAPPED)],
+        "needed": [f"lib{index}.so.{index}" for index in range(CAPPED)],
+        "bundled_libraries": [{"path": f"opt/tool/lib{index}.so", "soname": f"lib{index}.so"} for index in range(CAPPED)],
+        "system_libraries": [],
+        "unresolved": [f"libmissing{index}.so" for index in range(CAPPED)],
+        "foreign_elves": [{"path": f"opt/tool/prebuilds/linux-arm64/x{index}.node", "arch": "aarch64"} for index in range(CAPPED)],
+    }
+    data.update(overrides)
+    return data
+
+
+class ElfEvidenceTrimmingTests(unittest.TestCase):
+    def test_caps_every_list_for_the_router_request(self):
+        trimmed = trim_elf_summary(summary(), limit=8)
+        self.assertEqual(trimmed["elf_count"], 24)
+        self.assertEqual(len(trimmed["binaries"]), 8)
+        self.assertEqual(len(trimmed["needed"]), 16)
+        self.assertEqual(len(trimmed["bundled_libraries"]), 8)
+        self.assertEqual(len(trimmed["unresolved"]), 8)
+        self.assertEqual(len(trimmed["foreign_elves"]), 8)
+        self.assertEqual(trimmed["foreign_count"], 9)
+
+    def test_keeps_the_foreign_arch_facts_separate(self):
+        trimmed = trim_elf_summary(summary(), limit=2)
+        self.assertEqual([item["arch"] for item in trimmed["foreign_elves"]], ["aarch64", "aarch64"])
+        self.assertNotIn("aarch64", str(trimmed["needed"]))
+
+    def test_unavailable_analysis_is_reported_not_hidden(self):
+        trimmed = trim_elf_summary({"available": False, "reason": "readelf not installed"})
+        self.assertEqual(trimmed, {"available": False, "reason": "readelf not installed"})
+
+    def test_garbage_input_degrades(self):
+        self.assertEqual(trim_elf_summary(None)["available"], False)
+
+
+class ArtifactRankingNoteTests(unittest.TestCase):
+    def ranked(self, name, reason="ranked higher"):
+        return {"selected": {"name": name, "tier": 3, "reason": reason}}
+
+    def test_no_note_when_the_requested_artifact_won(self):
+        self.assertIsNone(artifact_ranking_note(self.ranked("Pulse-1.0.68-amd64.deb"), "Pulse-1.0.68-amd64.deb"))
+
+    def test_note_names_the_better_artifact_and_keeps_the_request(self):
+        note = artifact_ranking_note(
+            self.ranked("Pulse-1.0.68-amd64.deb", "no native Arch package or generic archive available"),
+            "Pulse-1.0.68-x86_64.AppImage",
+        )
+        self.assertIn("Pulse-1.0.68-amd64.deb", note)
+        self.assertIn("no native Arch package", note)
+        self.assertIn("the request named Pulse-1.0.68-x86_64.AppImage", note)
+
+    def test_no_selection_and_empty_results_are_safe(self):
+        self.assertIsNone(artifact_ranking_note({"selected": None}, "x.deb"))
+        self.assertIsNone(artifact_ranking_note(None, "x.deb"))
+        self.assertIsNone(artifact_ranking_note({}, "x.deb"))
+
+
+if __name__ == "__main__":
+    unittest.main()
