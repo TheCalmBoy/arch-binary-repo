@@ -1,0 +1,31 @@
+name: Test Python utilities
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/**'
+      - '.github/workflows/test-python.yml'
+  pull_request:
+    paths:
+      - 'scripts/**'
+      - '.github/workflows/test-python.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Run Python tests
+        run: python -m unittest discover -s scripts/tests -p 'test_*.py'
+      - name: Compile Python scripts
+        run: python -m compileall -q scripts

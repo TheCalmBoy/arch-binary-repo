@@ -108,10 +108,22 @@ jobs:
           }
           pathlib.Path(output_path).write_text(json.dumps(payload))
           PY
-          curl --fail-with-body --silent --show-error --max-time 120 \
+          set +e
+          ROUTER_HTTP_STATUS=$(curl --silent --show-error --max-time 120 \
+            --output "$RESPONSE_PATH" --write-out '%{http_code}' \
             -H "Authorization: Bearer $AI_ROUTER_AUTH" -H 'Content-Type: application/json' \
             --data-binary "@$RUNNER_TEMP/router-request.json" \
-            "${AI_ROUTER_URL%/}/v1/repair" > "$RESPONSE_PATH"
+            "${AI_ROUTER_URL%/}/v1/repair")
+          ROUTER_CURL_STATUS=$?
+          set -e
+          if [[ "$ROUTER_CURL_STATUS" -ne 0 ]]; then
+            echo "::error::AI router transport failed (curl exit $ROUTER_CURL_STATUS)."
+            exit "$ROUTER_CURL_STATUS"
+          fi
+          if [[ "$ROUTER_HTTP_STATUS" != '200' ]]; then
+            python3 scripts/ai_router_diagnostics.py "$RESPONSE_PATH" "$ROUTER_HTTP_STATUS"
+            exit 1
+          fi
           python3 scripts/validate-ai-patch.py "$PKGBASE" "$RESPONSE_PATH" "$EVIDENCE_PATH"
           git diff --check
       - name: Prepare pull request description
