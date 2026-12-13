@@ -45,4 +45,5 @@ done
 gpg --batch --armor --export "$REPO_GPG_KEY_ID" > "$site/repo-key.asc"
 python "$GITHUB_WORKSPACE/scripts/generate-dashboard.py" "$repo_dir" "${packages[@]}"
 cp "$GITHUB_WORKSPACE/status.json" "$site/status.json"
+cp "$GITHUB_WORKSPACE/index.html" "$site/index.html"
 echo "published=true" >> "$GITHUB_OUTPUT"
