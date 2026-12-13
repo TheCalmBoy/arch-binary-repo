@@ -52,8 +52,8 @@ def main():
         path = Path(change["path"])
         if path.parts[:2] != ("packages", pkgbase) or len(path.parts) != 3 or not allowed(path.name):
             raise SystemExit(f"patch path is outside the package allowlist: {path}")
-        if review and path.name == "package.toml":
-            raise SystemExit("AI package review cannot edit repository metadata")
+        if path.name == "package.toml":
+            raise SystemExit("AI cannot edit repository release-tracking metadata")
         data = change["content"].encode("utf-8")
         total += len(data)
         if len(data) > MAX_FILE_BYTES or total > MAX_TOTAL_BYTES or path.name in seen:
