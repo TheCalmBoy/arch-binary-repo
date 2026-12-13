@@ -4,8 +4,11 @@ import hashlib
 import json
 import os
 import re
-import sys
+import select
 import subprocess
+import sys
+import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -65,20 +68,107 @@ def get_excerpt(url, limit=12000):
         return response.read(limit).decode("utf-8", errors="replace")
 
 
-def hash_asset(url, expected_size):
+def hash_asset(url, expected_size, destination):
     if expected_size < 1 or expected_size > MAX_ASSET_BYTES:
         raise SystemExit("release asset is empty or over the 512 MiB intake limit")
     request = urllib.request.Request(url, headers={"User-Agent": "arch-binary-repo-intake/1"})
     digest, count = hashlib.sha256(), 0
-    with urllib.request.urlopen(request, timeout=60) as response:
+    with urllib.request.urlopen(request, timeout=60) as response, open(destination, "wb") as output_file:
         while chunk := response.read(1024 * 1024):
             count += len(chunk)
             if count > MAX_ASSET_BYTES:
                 raise SystemExit("release asset exceeded the intake size limit")
             digest.update(chunk)
+            output_file.write(chunk)
     if count != expected_size:
         raise SystemExit("downloaded asset size did not match GitHub metadata")
     return digest.hexdigest()
+
+
+def bounded_command_output(args, limit, timeout_seconds=20):
+    process = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    output = bytearray()
+    deadline = time.monotonic() + timeout_seconds
+    try:
+        while len(output) < limit:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([process.stdout], [], [], remaining)[0]:
+                raise TimeoutError(f"archive inspection timed out: {args[0]}")
+            chunk = os.read(process.stdout.fileno(), min(4096, limit - len(output)))
+            if not chunk:
+                break
+            output.extend(chunk)
+        truncated = len(output) == limit
+        if process.poll() is None:
+            process.kill()
+        status = process.wait(timeout=2)
+    except BaseException:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        raise
+    if status != 0 and not truncated:
+        raise subprocess.CalledProcessError(status, args)
+    return output.decode("utf-8", errors="replace"), truncated
+
+
+def summarize_arch_package(pkginfo_text, members, truncated=False):
+    single_fields = {"pkgname", "pkgbase", "pkgver", "pkgdesc", "url", "arch"}
+    repeated_fields = {"license", "depend", "optdepend", "backup", "provides", "conflict", "replaces"}
+    metadata = {}
+    for line in pkginfo_text.splitlines():
+        key, separator, value = line.partition(" = ")
+        if not separator:
+            continue
+        if key in single_fields:
+            metadata.setdefault(key, value)
+        elif key in repeated_fields:
+            target_key = {"depend": "depends", "optdepend": "optdepends"}.get(key, key)
+            metadata.setdefault(target_key, []).append(value)
+    if not metadata.get("pkgname") or not metadata.get("pkgver"):
+        raise ValueError("upstream Arch package metadata lacks pkgname or pkgver")
+    if truncated:
+        raise ValueError("upstream Arch package file list exceeded the inspection limit")
+
+    paths = []
+    top_level = set()
+    notable = []
+    for raw_path in members:
+        path = raw_path.strip().removeprefix("./")
+        if not path or path.endswith("/"):
+            continue
+        parts = Path(path).parts
+        if path.startswith("/") or ".." in parts:
+            raise ValueError(f"unsafe archive member path: {path}")
+        paths.append(path)
+        top_level.add(parts[0])
+        suffix = Path(path).suffix.lower()
+        if (path.startswith(("etc/", "usr/bin/", "usr/share/applications/", "usr/share/icons/")) or
+                path.startswith("opt/") and "/bin/" in path or "/licenses/" in path or
+                suffix in {".desktop", ".service", ".conf", ".install"} or
+                Path(path).name.upper() in {"LICENSE", "COPYING"}):
+            notable.append(path)
+    return {
+        "metadata": metadata,
+        "member_count": len(paths),
+        "top_level_paths": sorted(top_level)[:50],
+        "notable_paths": notable[:150],
+        "notable_paths_truncated": len(notable) > 150,
+        "members_truncated": False,
+    }
+
+
+def inspect_arch_package(archive_path):
+    pkginfo, pkginfo_truncated = bounded_command_output(
+        ["bsdtar", "-xOf", str(archive_path), ".PKGINFO"], 64 * 1024
+    )
+    if pkginfo_truncated:
+        raise ValueError("upstream .PKGINFO exceeded the inspection limit")
+    listing, listing_truncated = bounded_command_output(
+        ["bsdtar", "-tf", str(archive_path)], 1024 * 1024
+    )
+    members = listing.splitlines()
+    return summarize_arch_package(pkginfo, members, truncated=listing_truncated)
 
 
 def main():
@@ -130,7 +220,15 @@ def main():
     version = tag[1:].replace("-", ".") if version_format == "v-dash-to-dot" else tag[1:] if tag.startswith("v") else tag
     if not NAME.fullmatch(version):
         raise SystemExit("release tag cannot be represented as a safe package version")
-    checksum = hash_asset(asset["browser_download_url"], int(asset["size"]))
+    archive_evidence = None
+    with tempfile.TemporaryDirectory(prefix="package-intake-") as temporary:
+        archive_path = Path(temporary) / asset_name
+        checksum = hash_asset(asset["browser_download_url"], int(asset["size"]), archive_path)
+        if re.search(r"\.pkg\.tar\.(?:zst|xz|gz|bz2)$", asset_name):
+            try:
+                archive_evidence = inspect_arch_package(archive_path)
+            except (OSError, ValueError, subprocess.SubprocessError, TimeoutError) as error:
+                raise SystemExit(f"could not safely inspect upstream Arch package: {error}") from error
     checksum_asset = None
     for candidate in ("SHA256SUMS", "SHA256SUMS.txt", "sha256sums.txt", "checksums.txt", "checksums.sha256"):
         manifest_asset = next((item for item in release.get("assets", []) if item.get("name") == candidate), None)
@@ -181,6 +279,7 @@ def main():
         "request_purpose": request["purpose"][:2000], "request_notes": request["notes"][:2000],
         "release_checksum_manifest": checksum_asset or "none found; automatic updates stay disabled",
         "aur_recipe_reference_imported": aur_reference,
+        "arch_package_evidence": archive_evidence,
     }
     while len(json.dumps(evidence, ensure_ascii=False)) > 15000:
         for key in ("readme_excerpt", "release_notes", "request_notes", "request_purpose"):
