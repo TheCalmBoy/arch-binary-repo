@@ -55,6 +55,7 @@ jobs:
     if: needs.authorize.result == 'success' && needs.authorize.outputs.allowed == 'true'
     runs-on: ubuntu-latest
     permissions:
+      actions: write
       contents: write
       issues: write
       pull-requests: write
@@ -201,6 +202,7 @@ jobs:
           pathlib.Path(os.environ['BODY_PATH']).write_text("\n".join(body) + "\n")
           PY
       - name: Open package review PR
+        id: pr
         uses: peter-evans/create-pull-request@v8
         with:
           token: ${{ github.token }}
@@ -209,6 +211,22 @@ jobs:
           title: 'Add package ${{ needs.authorize.outputs.pkgbase }}'
           commit-message: 'feat: add package ${{ needs.authorize.outputs.pkgbase }}'
           body-path: ${{ runner.temp }}/package-pr-body.md
+      - name: Start the branch build check
+        if: steps.pr.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          CHECK_URL_PATH: ${{ runner.temp }}/build-check-url.txt
+        run: |
+          set -uo pipefail
+          branch="package-intake/issue-$ISSUE_NUMBER"
+          if ! gh workflow run build-publish.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"; then
+            echo '::warning::could not start the branch build check; run build-publish.yml manually for this branch'
+            exit 0
+          fi
+          sleep 20
+          gh run list --repo "$GITHUB_REPOSITORY" --workflow build-publish.yml --branch "$branch" \
+            --limit 1 --json url --jq '.[0].url' > "$CHECK_URL_PATH" || true
       - name: Report candidate status
         if: always()
         env:
@@ -216,10 +234,15 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           JOB_STATUS: ${{ job.status }}
           DIAGNOSTICS_PATH: ${{ runner.temp }}/router-diagnostics.txt
+          CHECK_URL_PATH: ${{ runner.temp }}/build-check-url.txt
         run: |
           comment="Package intake job finished with status: $JOB_STATUS. Check this workflow run and the linked pull request for details."
           if [[ -s "$DIAGNOSTICS_PATH" ]]; then
             comment+=$'\n\n'
             comment+="AI router: $(<"$DIAGNOSTICS_PATH")"
+          fi
+          if [[ -s "$CHECK_URL_PATH" ]]; then
+            comment+=$'\n\n'
+            comment+="Branch build check: $(<"$CHECK_URL_PATH")"
           fi
           gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$comment"
