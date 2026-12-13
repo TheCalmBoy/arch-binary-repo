@@ -225,7 +225,7 @@ jobs:
           fi
           sleep 20
           gh run list --repo "$GITHUB_REPOSITORY" --workflow build-publish.yml --branch "$branch" \
-            --limit 1 --json url --jq '.[0].url' > "$CHECK_URL_PATH" || true
+            --event workflow_dispatch --limit 1 --json url --jq '.[0].url' > "$CHECK_URL_PATH" || true
       - name: Report candidate status
         if: always()
         env:
