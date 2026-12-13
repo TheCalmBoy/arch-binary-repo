@@ -2,6 +2,7 @@ name = "arch-package-ai-router"
 main = "src/index.js"
 compatibility_date = "2026-12-13"
 workers_dev = true
+keep_vars = true
 
 [[durable_objects.bindings]]
 name = "ROUTER_STATE"

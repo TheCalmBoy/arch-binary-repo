@@ -1,0 +1,46 @@
+name: Restore AI router account variables
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-ai-router
+  cancel-in-progress: false
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Recover prior account bindings without printing values
+        run: node scripts/recover-ai-router-bindings.mjs prepare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Deploy the recovered variables
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: workers/ai-router
+          quiet: true
+          command: deploy --config wrangler.recovery.toml
+      - name: Remove the old single-account secret
+        run: node scripts/recover-ai-router-bindings.mjs remove-legacy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Verify router account status
+        run: node scripts/recover-ai-router-bindings.mjs verify
+        env:
+          AI_ROUTER_URL: ${{ vars.AI_ROUTER_URL }}
+          AI_ROUTER_AUTH: ${{ secrets.AI_ROUTER_AUTH }}
+      - name: Remove temporary recovery files
+        if: always()
+        run: node scripts/recover-ai-router-bindings.mjs cleanup
