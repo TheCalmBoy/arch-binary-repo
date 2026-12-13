@@ -184,6 +184,7 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           REVIEW_PATH: ${{ runner.temp }}/ai-review.md
           NOTE_PATH: ${{ runner.temp }}/intake-note.txt
+          EVIDENCE_PATH: ${{ runner.temp }}/package-intake-evidence.json
           BODY_PATH: ${{ runner.temp }}/package-pr-body.md
         run: |
           python3 - <<'PY'
@@ -195,6 +196,25 @@ jobs:
               body += ["", report.read_text() if report.exists() else "AI recipe review was not produced; review the files manually."]
           else:
               body += ["", "The recipe was generated deterministically from verified release evidence. A recipe review does not audit the application's source code; review the recipe and evidence before merging."]
+          evidence_path = pathlib.Path(os.environ['EVIDENCE_PATH'])
+          if evidence_path.is_file():
+              import json
+              evidence = json.loads(evidence_path.read_text())
+              arch = evidence.get('arch_package_evidence') or {}
+              deb = evidence.get('deb_package_evidence') or {}
+              omitted = []
+              if arch.get('excluded_metadata_members'):
+                  omitted.append('Excluded upstream package metadata: ' + ', '.join('`' + name + '`' for name in arch['excluded_metadata_members']))
+              if arch.get('member_count'):
+                  omitted.append(f"Inspected {arch['member_count']} upstream payload entries before repacking.")
+              if deb.get('unmapped_debian_dependencies'):
+                  omitted.append('Upstream dependencies reported but not mapped to Arch packages: ' + ', '.join('`' + name + '`' for name in deb['unmapped_debian_dependencies']))
+              if deb.get('member_count'):
+                  omitted.append(f"Inspected {deb['member_count']} .deb payload entries and repackaged only data.tar.")
+              if deb.get('electron_bundle'):
+                  omitted.append('Electron bundle: bundled Electron binaries and resources are shipped unchanged.')
+              if omitted:
+                  body += ["", "## Evidence and omissions", ""] + ["- " + item for item in omitted]
           note = pathlib.Path(os.environ['NOTE_PATH'])
           if note.is_file() and note.read_text().strip():
               body += ["", "## Intake notes", "", note.read_text().strip()]

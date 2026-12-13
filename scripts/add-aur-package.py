@@ -11,6 +11,9 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from package_metadata import detect_build_method, detect_source_origin  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 NAME = re.compile(r"^[A-Za-z0-9@._+-]+$")
 
@@ -57,8 +60,12 @@ def main():
             shutil.copytree(item, target) if item.is_dir() else shutil.copy2(item, target)
     descriptor = destination / "package.toml"
     acquisition = "aur-recipe"
+    recipe = (destination / "PKGBUILD").read_text(encoding="utf-8")
+    build_method = detect_build_method(recipe)
+    source_origin = detect_source_origin(acquisition)
     descriptor.write_text(
-        f'pkgbase = "{pkgbase}"\nsource = "aur"\naur_pkgbase = "{pkgbase}"\nacquisition = "{acquisition}"\n', encoding="utf-8"
+        f'pkgbase = "{pkgbase}"\nsource = "aur"\naur_pkgbase = "{pkgbase}"\nacquisition = "{acquisition}"\n'
+        f'build_method = "{build_method}"\nsource_origin = "{source_origin}"\n', encoding="utf-8"
     )
     print(f"Imported {requested} ({pkgbase}) without executing its PKGBUILD.")
     print("Review the recipe and source changes, then commit the package directory.")

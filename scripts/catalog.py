@@ -8,6 +8,8 @@ import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from package_metadata import resolve_provenance  # noqa: E402
 PACKAGES = ROOT / "packages"
 NAME = re.compile(r"^[A-Za-z0-9@._+-]+$")
 
@@ -54,7 +56,9 @@ def catalog():
                 package_names.add(name)
         if not any(line.partition("=")[0].strip() == "pkgname" for line in srcinfo_lines):
             raise ValueError(f"{pkgbase}: .SRCINFO declares no pkgname")
-        result.append({"pkgbase": pkgbase, "source": source})
+        build_method, source_origin = resolve_provenance(data, recipe.read_text(encoding="utf-8"))
+        result.append({"pkgbase": pkgbase, "source": source,
+                       "build_method": build_method, "source_origin": source_origin})
     return result
 
 

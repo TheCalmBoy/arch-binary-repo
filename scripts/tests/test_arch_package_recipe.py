@@ -59,7 +59,7 @@ class ArchPackageRecipeTests(unittest.TestCase):
         self.assertNotIn("/opt/pacz-bin", pkgbuild)
         self.assertIn(f"noextract=('{SOURCE_NAME}')", pkgbuild)
         self.assertNotIn(ASSET, pkgbuild.split("source=")[0])
-        self.assertIn("options=('!strip' '!debug')", pkgbuild)
+        self.assertNotIn("options=", pkgbuild)
 
     def test_carries_verified_upstream_metadata(self):
         pkgbuild, srcinfo = self.recipe()

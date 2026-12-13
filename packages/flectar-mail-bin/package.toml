@@ -9,3 +9,5 @@ tag_variable = "_upstream_tag"
 tag_variable_strip_prefix = "v"
 srcinfo_source = "flectar-mail_{pkgver}_amd64.deb::https://github.com/flectar/mail/releases/download/{tag}/flectar-mail_{pkgver}_amd64.deb"
 include_prereleases = true
+build_method = "upstream_binary"
+source_origin = "github_release"

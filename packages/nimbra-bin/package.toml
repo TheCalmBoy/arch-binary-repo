@@ -7,3 +7,5 @@ release_asset = "nimbra-{pkgver}-linux-x86_64.tar.gz"
 checksum_asset = "SHA256SUMS.txt"
 srcinfo_source = "https://github.com/nimbra-mail/desktop/releases/download/v{pkgver}/nimbra-{pkgver}-linux-x86_64.tar.gz"
 include_prereleases = false
+build_method = "upstream_binary"
+source_origin = "github_release"
