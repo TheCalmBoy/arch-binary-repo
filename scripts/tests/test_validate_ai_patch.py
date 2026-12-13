@@ -42,6 +42,7 @@ class ValidateAiPatchTests(unittest.TestCase):
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=10,
             )
 
             self.assertNotEqual(result.returncode, 0)
