@@ -28,6 +28,8 @@ Supported `reason` values are `package_intake`, `build_repair`, `upstream_change
 
 For `package_review`, the model checks the PKGBUILD, `.SRCINFO`, package metadata, and supplied packaging support files only. It does not scan the application's source code or certify that a package is secure. Findings are suggestions for the human reviewer; the model has no approval, commit, or publish authority.
 
+The maintained review checklist is in [`docs/agent-guides/arch-binary-package-review.md`](../../docs/agent-guides/arch-binary-package-review.md). The model receives a compact version of the same repository-specific rules in its system prompt because it does not load repository documentation at runtime.
+
 ## Account and usage configuration
 
 The account count is driven by the ordered `CF_ACCOUNT_IDS` Worker secret, which must contain a JSON array of Cloudflare account IDs. The router supports up to 100 accounts and checks analytics in batches of five to stay below the Worker outgoing-connection limit. Each list position maps to a numbered token secret:
@@ -46,6 +48,8 @@ The analytics query uses the Workers AI `aiInferenceAdaptiveGroups` dataset and 
 Never commit account tokens or the GitHub-to-Worker bearer secret. Rotate any token that has been pasted into a chat or source file before using it here.
 
 The repository's GitHub Actions workflow automatically deploys this Worker when files under `workers/ai-router/` change on `main`. Add `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` as repository Actions secrets. The token needs Workers Scripts Edit on this account and any additional permissions required by the Durable Object binding/migration. The workflow can also be run manually from Actions.
+
+These two GitHub Actions secrets only authorize deployment; they are not copied into the Worker runtime. `AI_ROUTER_AUTH`, `CF_ACCOUNT_IDS`, and the numbered `CF_API_TOKEN_*` values must be set as Worker secrets. The deploy workflow does not upload or delete Worker secrets, so a normal deploy preserves them. If `/v1/status` reports no configured accounts, check the secrets on the exact Worker and Cloudflare account that serves the router URL.
 
 1. Authenticate Wrangler with a narrowly scoped Cloudflare API token in the environment variable `CLOUDFLARE_API_TOKEN` (Workers Scripts Edit for the router account).
 2. Deploy from this directory:
