@@ -203,6 +203,185 @@ def inspect_arch_package(archive_path):
     return summarize_arch_package(pkginfo, members, truncated=listing_truncated)
 
 
+DEBIAN_TO_ARCH_DEPENDENCIES = {
+    "libgtk-3-0": "gtk3",
+    "libgtk-4-1": "gtk4",
+    "libnotify4": "libnotify",
+    "libnss3": "nss",
+    "libnspr4": "nspr",
+    "libxss1": "libxss",
+    "libxtst6": "libxtst",
+    "libatspi2.0-0": "at-spi2-core",
+    "libuuid1": "util-linux",
+    "libsecret-1-0": "libsecret",
+    "libappindicator3-1": "libappindicator-gtk3",
+    "libappindicator1": "libappindicator-gtk3",
+    "libasound2": "alsa-lib",
+    "libgbm1": "mesa",
+    "libdrm2": "libdrm",
+    "libxkbcommon0": "libxkbcommon",
+    "libcups2": "cups",
+    "libpango-1.0-0": "pango",
+    "libcairo2": "cairo",
+    "libglib2.0-0": "glib2",
+    "libdbus-1-3": "dbus",
+    "libgcc-s1": "gcc-libs",
+    "libgcc1": "gcc-libs",
+    "libstdc++6": "gcc-libs",
+    "libudev1": "systemd-libs",
+    "libexpat1": "expat",
+    "libffi8": "libffi",
+    "libpcre2-8-0": "pcre2",
+    "libfontconfig1": "fontconfig",
+    "libfreetype6": "freetype2",
+    "libx11-6": "libx11",
+    "libxcb1": "libxcb",
+    "libxcomposite1": "libxcomposite",
+    "libxdamage1": "libxdamage",
+    "libxfixes3": "libxfixes",
+    "libxrandr2": "libxrandr",
+    "libxi6": "libxi",
+    "libgl1": "libglvnd",
+    "libegl1": "libglvnd",
+    "zlib1g": "zlib",
+    "liblzma5": "xz",
+    "libselinux1": "libselinux",
+    "xdg-utils": "xdg-utils",
+    "ca-certificates": "ca-certificates",
+}
+
+
+def summarize_deb_package(control_text, data_member, members, truncated=False):
+    control, key = {}, None
+    for line in control_text.splitlines():
+        if line.startswith((" ", "\t")) and key:
+            control[key] = (control[key] + " " + line.strip()).strip()
+            continue
+        name, separator, value = line.partition(":")
+        if separator:
+            key = name.strip().lower()
+            control[key] = value.strip()
+    if not control.get("package") or not control.get("version"):
+        raise ValueError("upstream .deb control metadata lacks Package or Version")
+    if truncated:
+        raise ValueError("upstream .deb file list exceeded the inspection limit")
+
+    dependencies, recommends, unmapped = [], [], []
+    for field, target in (("depends", dependencies), ("recommends", recommends)):
+        for entry in control.get(field, "").split(","):
+            entry = entry.strip()
+            if not entry:
+                continue
+            name = re.split(r"[\s(]", entry, maxsplit=1)[0].strip()
+            mapped = DEBIAN_TO_ARCH_DEPENDENCIES.get(name) if "|" not in entry else None
+            if not mapped:
+                if name and name not in unmapped:
+                    unmapped.append(name)
+            elif mapped not in target:
+                target.append(mapped)
+
+    paths, top_level, notable, has_sandbox = [], set(), [], False
+    for raw_path in members:
+        path = raw_path.strip().removeprefix("./")
+        if not path or path.endswith("/"):
+            continue
+        parts = Path(path).parts
+        if path.startswith("/") or ".." in parts:
+            raise ValueError(f"unsafe archive member path: {path}")
+        paths.append(path)
+        top_level.add(parts[0])
+        if Path(path).name == "chrome-sandbox":
+            has_sandbox = True
+        if (path.startswith(("usr/bin/", "usr/share/applications/", "usr/share/icons/"))
+                or path.endswith((".desktop", ".service"))
+                or ("/bin/" in path and "/resources/" not in path)):
+            notable.append(path)
+    return {
+        "control": {name: control.get(name, "") for name in
+                    ("package", "version", "architecture", "depends", "recommends", "homepage", "license", "description")},
+        "data_member": data_member,
+        "depends": dependencies,
+        "recommends": recommends,
+        "unmapped_debian_dependencies": unmapped,
+        "member_count": len(paths),
+        "top_level_paths": sorted(top_level)[:20],
+        "notable_paths": notable[:40],
+        "electron_bundle": any(path.endswith("resources/app.asar") for path in paths) or has_sandbox,
+        "bundled_chrome_sandbox": has_sandbox,
+    }
+
+
+def inspect_deb_package(archive_path):
+    listing, listing_truncated = bounded_command_output(["bsdtar", "-tf", str(archive_path)], 64 * 1024)
+    members = [line.strip() for line in listing.splitlines() if line.strip()]
+    control_member = next((name for name in members if name.startswith("control.tar")), "")
+    data_member = next((name for name in members if name.startswith("data.tar")), "")
+    if listing_truncated or not control_member or not data_member:
+        raise ValueError("upstream .deb lacks a readable control.tar or data.tar member")
+    with tempfile.TemporaryDirectory(prefix="deb-inspect-") as temporary:
+        subprocess.run(["bsdtar", "-xf", str(archive_path), "-C", temporary, control_member, data_member],
+                       check=True, capture_output=True)
+        control, control_truncated = bounded_command_output(
+            ["bsdtar", "-xOf", str(Path(temporary) / control_member), "./control"], 64 * 1024)
+        if control_truncated:
+            raise ValueError("upstream .deb control metadata exceeded the inspection limit")
+        listing, data_truncated = bounded_command_output(
+            ["bsdtar", "-tf", str(Path(temporary) / data_member)], 1024 * 1024)
+    return summarize_deb_package(control, data_member, listing.splitlines(), truncated=data_truncated)
+
+
+def render_deb_recipe(pkgbase, version, repo, source_name, source, checksum, deb_evidence):
+    """Repackage a .deb payload so the package never ships the .deb itself."""
+    control = deb_evidence["control"]
+    description = one_line(control.get("description") or f"Candidate package for {pkgbase}")[:200]
+    url = one_line(control.get("homepage") or f"https://github.com/{repo}")
+    licenses = [one_line(control["license"])] if control.get("license") else ["custom"]
+    optional = [f"{name}: recommended by upstream" for name in deb_evidence["recommends"]]
+    pkgbuild_lines = [
+        f"pkgname={shell_quote(pkgbase)}",
+        f"pkgver={shell_quote(version)}",
+        "pkgrel=1",
+        f"pkgdesc={shell_quote(description)}",
+        "arch=('x86_64')",
+        f"url={shell_quote(url)}",
+        array_field("license", licenses),
+        array_field("depends", deb_evidence["depends"]),
+        array_field("optdepends", optional),
+        f"source=({shell_quote(source)})",
+        f"sha256sums=({shell_quote(checksum)})",
+        f"noextract=({shell_quote(source_name)})",
+        "options=('!strip' '!debug')",
+    ]
+    pkgbuild = "\n".join(line for line in pkgbuild_lines if line)
+    pkgbuild += (
+        "\n\npackage() {\n"
+        "  local member\n"
+        f"  for member in $(ar t \"$srcdir/{source_name}\" | grep '^data\\.tar'); do\n"
+        f"    ar p \"$srcdir/{source_name}\" \"$member\" | bsdtar -xpf - -C \"$pkgdir\"\n"
+        "  done\n"
+        "}\n"
+    )
+    srcinfo_lines = [
+        f"pkgbase = {pkgbase}",
+        f"\tpkgdesc = {description}",
+        f"\tpkgver = {version}",
+        "\tpkgrel = 1",
+        f"\turl = {url}",
+        "\tarch = x86_64",
+        *[f"\tlicense = {item}" for item in licenses],
+        *[f"\tdepends = {item}" for item in deb_evidence["depends"]],
+        *[f"\toptdepends = {item}" for item in optional],
+        f"\tsource = {source}",
+        f"\tsha256sums = {checksum}",
+        f"\tnoextract = {source_name}",
+        "\toptions = !strip",
+        "\toptions = !debug",
+        "",
+        f"pkgname = {pkgbase}",
+    ]
+    return pkgbuild, "\n".join(srcinfo_lines) + "\n"
+
+
 def render_generic_recipe(pkgbase, version, repo, asset_name, source, checksum):
     pkgbuild = (
         f"pkgname='{pkgbase}'\npkgver='{version}'\npkgrel=1\npkgdesc='Candidate package for {pkgbase}'\n"
@@ -324,7 +503,7 @@ def main():
     version = tag[1:].replace("-", ".") if version_format == "v-dash-to-dot" else tag[1:] if tag.startswith("v") else tag
     if not NAME.fullmatch(version):
         raise SystemExit("release tag cannot be represented as a safe package version")
-    archive_evidence = None
+    archive_evidence = deb_evidence = None
     with tempfile.TemporaryDirectory(prefix="package-intake-") as temporary:
         archive_path = Path(temporary) / asset_name
         checksum = hash_asset(asset["browser_download_url"], int(asset["size"]), archive_path)
@@ -333,6 +512,13 @@ def main():
                 archive_evidence = inspect_arch_package(archive_path)
             except (OSError, ValueError, subprocess.SubprocessError, TimeoutError) as error:
                 raise SystemExit(f"could not safely inspect upstream Arch package: {error}") from error
+        elif asset_name.endswith(".deb"):
+            try:
+                deb_evidence = inspect_deb_package(archive_path)
+            except (OSError, ValueError, subprocess.SubprocessError, TimeoutError) as error:
+                raise SystemExit(f"could not safely inspect upstream .deb package: {error}") from error
+            if (deb_evidence["control"].get("architecture") or "").lower() not in {"amd64", "x86_64", "all"}:
+                raise SystemExit("upstream .deb is not an x86_64 payload")
     checksum_asset = None
     for candidate in ("SHA256SUMS", "SHA256SUMS.txt", "sha256sums.txt", "checksums.txt", "checksums.sha256"):
         manifest_asset = next((item for item in release.get("assets", []) if item.get("name") == candidate), None)
@@ -351,7 +537,9 @@ def main():
     except (urllib.error.URLError, TimeoutError):
         readme = ""
     destination.mkdir(parents=True, exist_ok=aur_reference)
-    source_name = f"{pkgbase}.pkg.tar.zst" if archive_evidence else asset_name
+    source_name = (f"{pkgbase}.pkg.tar.zst" if archive_evidence
+                   else f"{pkgbase}.deb" if deb_evidence
+                   else asset_name)
     source = f"{source_name}::{asset['browser_download_url']}"
     metadata = [f'pkgbase = {json.dumps(pkgbase)}', 'source = "custom"', 'acquisition = "upstream-binary"']
     if checksum_asset:
@@ -367,11 +555,12 @@ def main():
             ])
     (destination / "package.toml").write_text("\n".join(metadata) + "\n", encoding="utf-8")
     if not aur_reference:
-        recipe = (
-            render_arch_package_recipe(pkgbase, version, repo, source_name, source, checksum, archive_evidence)
-            if archive_evidence
-            else render_generic_recipe(pkgbase, version, repo, asset_name, source, checksum)
-        )
+        if archive_evidence:
+            recipe = render_arch_package_recipe(pkgbase, version, repo, source_name, source, checksum, archive_evidence)
+        elif deb_evidence:
+            recipe = render_deb_recipe(pkgbase, version, repo, source_name, source, checksum, deb_evidence)
+        else:
+            recipe = render_generic_recipe(pkgbase, version, repo, asset_name, source, checksum)
         (destination / "PKGBUILD").write_text(recipe[0], encoding="utf-8")
         (destination / ".SRCINFO").write_text(recipe[1], encoding="utf-8")
     evidence = {
@@ -383,6 +572,7 @@ def main():
         "release_checksum_manifest": checksum_asset or "none found; automatic updates stay disabled",
         "aur_recipe_reference_imported": aur_reference,
         "arch_package_evidence": archive_evidence,
+        "deb_package_evidence": deb_evidence,
     }
     while len(json.dumps(evidence, ensure_ascii=False)) > 15000:
         for key in ("readme_excerpt", "release_notes", "request_notes", "request_purpose"):
