@@ -11,7 +11,7 @@ This repository builds x86_64 Arch packages and publishes the signed pacman repo
 - Validates package metadata and archive paths, signs successful packages, updates the repo database, uploads package assets to a fixed GitHub Release, and deploys the small dashboard to GitHub Pages.
 - Skips a build when its committed recipe hash matches the published status record.
 
-The project intentionally does not guess how to turn any arbitrary upstream release into a correct Arch package. A package name alone does not say where its binary lives, how it should be installed, which shared libraries it needs, or how the upstream verifies releases. Use a reviewed AUR PKGBUILD or maintain a custom PKGBUILD for those cases. The current build path supports dependencies available from the standard Arch repositories; packages depending on other AUR packages need those dependencies packaged separately before they can build. Daily update checks compare AUR recipe snapshots and package versions; they do not poll arbitrary GitHub tags or floating upstream Git commits for custom recipes.
+The project intentionally does not guess how to turn any arbitrary upstream release into a correct Arch package. A package name alone does not say where its binary lives, how it should be installed, which shared libraries it needs, or how the upstream verifies releases. Use a reviewed AUR PKGBUILD or maintain a custom PKGBUILD for those cases. The current build path supports dependencies available from the standard Arch repositories; packages depending on other AUR packages need those dependencies packaged separately before they can build.
 
 ## First-time setup
 
@@ -47,11 +47,18 @@ The catalog's optional `acquisition` field sets the dashboard category to `upstr
 
 ### Included test package: Flectar Mail
 
-`packages/flectar-mail/` repackages Flectar's official x86_64 `.deb` into an Arch package. The PKGBUILD verifies the upstream SHA-256 and extracts the Debian data archive into the Arch package root; it does not run debtap or execute Debian maintainer scripts. The Debian control dependencies were mapped to Arch packages and the Secret Service/keyring is documented as an optional dependency. Debug-symbol splitting is disabled. This tracks the current upstream release pin; update the version, release tag, asset URL, and SHA-256 together when Flectar publishes another release.
+`packages/flectar-mail/` repackages Flectar's official x86_64 `.deb` into an Arch package. The PKGBUILD verifies the upstream SHA-256 and extracts the Debian data archive into the Arch package root; it does not run debtap or execute Debian maintainer scripts. The Debian control dependencies were mapped to Arch packages and the Secret Service/keyring is documented as an optional dependency. Debug-symbol splitting is disabled. The release checker opens a review PR when Flectar publishes a matching release asset and checksum entry.
 
 ### Included package: Nimbra Mail
 
-`packages/nimbra-bin/` adapts Nimbra's official release PKGBUILD for this repository's x86_64 catalog. It builds from Nimbra's official Linux tarball, verifies its published SHA-256, and preserves the upstream Arch dependency list and desktop integration. Nimbra 0.1.60 is pinned; update `pkgver` and the matching checksum when upstream publishes another release. Client machines do not need Nimbra's separate package repository.
+`packages/nimbra-bin/` adapts Nimbra's official release PKGBUILD for this repository's x86_64 catalog. It builds from Nimbra's official Linux tarball, verifies its published SHA-256, and preserves the upstream Arch dependency list and desktop integration. Client machines do not need Nimbra's separate package repository.
+
+## Automatic update checks
+
+- The AUR workflow checks tracked AUR snapshots daily and opens review PRs when recipes change.
+- The GitHub release checker looks for newer releases for packages with release metadata in `package.toml`. It updates only the version, release checksum, and `.SRCINFO` when the expected asset and exact checksum-manifest entry exist. It does not source or execute PKGBUILDs.
+- Missing assets or checksums stop that package's automatic update for manual review. Upstream release PRs must be reviewed and merged before the package build and publish workflow runs.
+- The deterministic checks do not depend on an AI API. AI could later add an optional release-note summary to PRs, but it should not select assets, change checksums, or approve updates.
 
 To maintain a non-AUR package, create `packages/<pkgbase>/package.toml` with:
 

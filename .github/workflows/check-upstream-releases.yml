@@ -1,0 +1,38 @@
+name: Check upstream GitHub releases
+
+on:
+  schedule:
+    - cron: '13 3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/**'
+      - 'scripts/check-upstream-releases.py'
+      - '.github/workflows/check-upstream-releases.yml'
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: check
+        run: python3 scripts/check-upstream-releases.py
+      - name: Open or update upstream release PR
+        if: steps.check.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: automation/upstream-release-updates
+          delete-branch: true
+          title: 'Update packages from upstream releases'
+          commit-message: 'chore: update packages from upstream releases'
+          body: |
+            This PR updates package versions only when a matching GitHub release asset and its upstream SHA-256 entry are both present.
+
+            The updater did not source or execute any PKGBUILD. Review the upstream release notes, package source, dependency changes, and checksum manifest before merging.

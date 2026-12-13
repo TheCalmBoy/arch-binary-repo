@@ -11,6 +11,11 @@ on:
       - 'packages/**'
       - 'scripts/**'
       - '.github/workflows/build-publish.yml'
+  pull_request:
+    paths:
+      - 'packages/**'
+      - 'scripts/**'
+      - '.github/workflows/build-publish.yml'
   schedule:
     - cron: '23 3 * * *'
   workflow_dispatch:
