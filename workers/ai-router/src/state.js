@@ -245,7 +245,7 @@ function first(cursor) {
 }
 
 function validAlias(value) {
-  return typeof value === "string" && /^account-[1-5]$/.test(value);
+  return typeof value === "string" && /^account-(?:[1-9]|[1-9][0-9]|100)$/.test(value);
 }
 
 function validRequestId(value) {

@@ -6,6 +6,8 @@ const MAX_BODY_BYTES = 96 * 1024;
 const MAX_CHANGE_BYTES = 24 * 1024;
 const MAX_TOTAL_CHANGE_BYTES = 32 * 1024;
 const MAX_RETRIES_PER_ACCOUNT = 2;
+const MAX_ACCOUNTS = 100;
+const ANALYTICS_BATCH_SIZE = 5;
 
 export { RouterState };
 
@@ -47,7 +49,13 @@ export default {
     if (start.disposition === "replay") return json(start.response);
     if (start.disposition !== "new") return json({ error: "request_in_progress" }, 409);
 
-    const accountResults = await Promise.all(accounts(env).map(async (account) => {
+    const configured = accounts(env);
+    if (configured.error) {
+      const response = { error: configured.error };
+      await statePost(state, "/finish", { request_id: input.request_id, response });
+      return json(response, 503);
+    }
+    const accountResults = await mapInBatches(configured.accounts, ANALYTICS_BATCH_SIZE, async (account) => {
       if (!account.id || !account.token) return { account, state: "not_configured" };
       try {
         const usage = await readDailyUsage(account);
@@ -56,7 +64,7 @@ export default {
       } catch (error) {
         return { account, state: error.kind || "analytics_unavailable" };
       }
-    }));
+    });
 
     const ready = accountResults.filter((item) => item.state === "ready")
       .sort((a, b) => a.account.index - b.account.index);
@@ -145,15 +153,38 @@ export default {
 };
 
 function accounts(env) {
-  return Array.from({ length: 5 }, (_, offset) => {
-    const index = offset + 1;
-    return {
-      index,
-      alias: `account-${index}`,
-      id: env[`CF_ACCOUNT_ID_${index}`] || "",
-      token: env[`CF_API_TOKEN_${index}`] || "",
-    };
-  });
+  if (!env.CF_ACCOUNT_IDS) return { accounts: [] };
+  let ids;
+  try {
+    ids = JSON.parse(env.CF_ACCOUNT_IDS);
+  } catch {
+    return { error: "invalid_account_configuration" };
+  }
+  if (!Array.isArray(ids) || ids.length > MAX_ACCOUNTS ||
+      ids.some((id) => typeof id !== "string" || !/^[a-f0-9]{32}$/i.test(id)) ||
+      new Set(ids.map((id) => id.toLowerCase())).size !== ids.length) {
+    return { error: "invalid_account_configuration" };
+  }
+  return {
+    accounts: ids.map((id, offset) => {
+      const index = offset + 1;
+      return {
+        index,
+        alias: `account-${index}`,
+        id,
+        token: env[`CF_API_TOKEN_${index}`] || "",
+      };
+    }),
+  };
+}
+
+async function mapInBatches(items, batchSize, callback) {
+  const results = [];
+  for (let offset = 0; offset < items.length; offset += batchSize) {
+    const batch = items.slice(offset, offset + batchSize);
+    results.push(...await Promise.all(batch.map(callback)));
+  }
+  return results;
 }
 
 async function readDailyUsage(account) {
@@ -325,8 +356,10 @@ function kindError(kind, billed = false) {
 }
 
 async function accountStatus(env) {
+  const configured = accounts(env);
+  if (configured.error) return json({ error: configured.error }, 503);
   const state = env.ROUTER_STATE.get(env.ROUTER_STATE.idFromName("global"));
-  const results = await Promise.all(accounts(env).map(async (account) => {
+  const results = await mapInBatches(configured.accounts, ANALYTICS_BATCH_SIZE, async (account) => {
     const cap = accountDailyCap(env, account);
     if (!account.id || !account.token) return { account: account.alias, status: "not_configured" };
     try {
@@ -348,8 +381,8 @@ async function accountStatus(env) {
     } catch (error) {
       return { account: account.alias, status: error.kind || "analytics_unavailable" };
     }
-  }));
-  return json({ model: MODEL_ID, default_daily_cap_neurons: positiveNumber(env.DAILY_NEURON_CAP, DAILY_CAP), accounts: results });
+  });
+  return json({ model: MODEL_ID, account_count: configured.accounts.length, default_daily_cap_neurons: positiveNumber(env.DAILY_NEURON_CAP, DAILY_CAP), accounts: results });
 }
 
 function accountDailyCap(env, account) {

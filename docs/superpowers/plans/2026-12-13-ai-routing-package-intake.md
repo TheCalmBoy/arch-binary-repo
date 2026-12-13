@@ -2,7 +2,7 @@
 
 > **For agentic workers:** Use `superpowers:executing-plans` to implement this plan task by task. The user selected native execution by the primary agent; do not delegate.
 
-**Goal:** Add immediate trusted package intake, deterministic scheduled maintenance, and a bounded Cloudflare AI router across five dedicated accounts.
+**Goal:** Add immediate trusted package intake, deterministic scheduled maintenance, and a bounded Cloudflare AI router with a dynamically sized account pool.
 
 **Architecture:** GitHub Actions receives issue-form requests and runs deterministic collection/build steps. A Cloudflare Worker with a SQLite-backed Durable Object queries per-account Workers AI analytics, serializes requests, and calls GLM-4.7 Flash only for bounded recipe repair. A separate heartbeat Worker sends the daily maintenance `repository_dispatch`, following the proxy-collector layout.
 
@@ -13,7 +13,8 @@
 ## Global Constraints
 
 - Keep the package build runner unprivileged and free of Cloudflare credentials, repository write credentials, and the repository signing key.
-- Store the five Cloudflare account tokens as Worker secrets; require Workers AI access and Account Analytics Read.
+- Store Cloudflare account tokens as numbered Worker secrets, with count and order driven by an ordered `CF_ACCOUNT_IDS` JSON secret of up to 100 unique IDs; require Workers AI access and Account Analytics Read.
+- Query account analytics in batches of five, with at most 100 configured accounts.
 - Query each account's current UTC-day Neuron total and derive remaining allowance from that account's configured cap; never infer that an analytics error means zero usage.
 - Use Durable Object reservations while inference is in flight; mark an account `analytics-pending` after a call and do not select it again until analytics advances.
 - Treat issue bodies and upstream content as untrusted; allow AI patches only under `packages/<pkgbase>/` with bounded input/output and at most one correction attempt.
@@ -51,13 +52,14 @@
 
 ### Task 1: Implement the Cloudflare AI router
 
-**Files:** `workers/ai-router/worker.js`, `workers/ai-router/wrangler.toml`, `workers/ai-router/README.md`.
+**Files:** `workers/ai-router/src/index.js`, `workers/ai-router/src/state.js`, `workers/ai-router/wrangler.toml`, `workers/ai-router/README.md`.
 
 **Interface:** `POST /v1/repair` accepts an authenticated JSON request containing `request_id`, `pkgbase`, `reason`, `files`, `upstream_evidence`, and `build_log_excerpt`. It returns either `{status:"ok", patch:[...] , account_alias}` or a stable error code such as `analytics_pending`, `all_accounts_limited`, `provider_unavailable`, or `invalid_request`. No account token is returned.
 
 - [ ] Implement request authentication, strict request/schema/size limits, fixed model allowlist, and redacted logging.
 - [ ] Implement one SQLite Durable Object that stores per-account analytics snapshots, in-flight reservations, analytics-pending state, idempotency records, and bounded account health.
-- [ ] Query each configured account's UTC-day Workers AI Neuron total using its token and account ID; require fresh known usage before inference and calculate remaining allowance from a per-account 10,000-Neuron default cap.
+- [ ] Parse the ordered `CF_ACCOUNT_IDS` JSON list (1–100 unique 32-character hex IDs); map positions to `CF_API_TOKEN_<n>` and optional `DAILY_NEURON_CAP_<n>` settings, and expose missing tokens as `not_configured`.
+- [ ] Query each configured account's UTC-day Workers AI Neuron total in sequential batches of five using its token and account ID; require fresh known usage before inference and calculate remaining allowance from a per-account 10,000-Neuron default cap.
 - [ ] Select an account with a fresh balance; keep a repair run pinned when possible; distinguish quota `3036`, temporary capacity `3040`, authentication failures, and ambiguous network timeouts.
 - [ ] After a completed or ambiguous call, retain a reservation/pending marker until a later analytics read shows the account total advanced. If all accounts are pending, limited, or unknown, return a deferrable result instead of guessing.
 - [ ] Send fixed system instructions and tool schema first, selected package evidence second, use a stable session-affinity identifier, enforce output-token limits, and return a structured patch only.

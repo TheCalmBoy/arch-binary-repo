@@ -36,8 +36,8 @@ Make package requests start processing as soon as a trusted maintainer submits t
 
 ## Approaches considered
 
-1. **GitHub Actions holds all five keys.** This has the fewest components, but duplicates routing logic across workflows and places all provider credentials in GitHub Actions secrets.
-2. **Cloudflare Worker router with SQLite-backed Durable Object.** The Worker keeps the five account keys, queries per-account analytics, serializes budget reservations, handles fallback, and returns a bounded patch. GitHub Actions only holds one credential for calling the router. This matches the existing Worker layout and gives a single place for quota and retry policy. This is the selected approach.
+1. **GitHub Actions holds all account keys.** This has the fewest components, but duplicates routing logic across workflows and places all provider credentials in GitHub Actions secrets.
+2. **Cloudflare Worker router with SQLite-backed Durable Object.** The Worker keeps a dynamically sized account pool, queries per-account analytics, serializes budget reservations, handles fallback, and returns a bounded patch. GitHub Actions only holds one credential for calling the router. This matches the existing Worker layout and gives a single place for quota and retry policy. This is the selected approach.
 3. **A separate general agent runner.** This adds broad tool access and state without helping the deterministic package path. It is out of scope.
 
 ## Services
@@ -107,7 +107,7 @@ Make package requests start processing as soon as a trusted maintainer submits t
 
 ## Implementation defaults
 
-- Treat each account as its own 10,000-Neuron daily cap unless its owner confirms a different limit. The five caps are independent, not a single fungible balance.
+- Treat each account as its own 10,000-Neuron daily cap unless its owner confirms a different limit. Account caps are independent, not a single fungible balance. `CF_ACCOUNT_IDS` is an ordered JSON list of up to 100 unique account IDs; token and optional cap suffixes correspond to list position. Query analytics in sequential batches of five.
 - Refresh analytics before account selection and record the reading time. Never use a stale reading as if it were current. If a query fails, try another account only if that account has a fresh reading; if all accounts are stale or pending, defer AI while leaving deterministic tasks runnable.
 - Require write-or-higher repository permission before package intake can call the router. Public issue text alone cannot reach a secret-bearing step.
 - Authenticate GitHub-to-Worker calls with a dedicated secret sent only by the validated AI step; reject unrecognized routes, models, package paths, oversized bodies, and duplicate request IDs.
@@ -120,7 +120,7 @@ Make package requests start processing as soon as a trusted maintainer submits t
 - [Workers AI prompt caching](https://developers.cloudflare.com/workers-ai/features/prompt-caching/) — cache locality, session affinity, and cache-usage reporting.
 - [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) — SQLite-backed Durable Objects are available on Workers Free with included daily limits.
 - [TheCalmBoy/proxy-collector README](https://github.com/TheCalmBoy/proxy-collector) — its `workers/proxy-pipeline-heartbeat` dispatches repository events because GitHub scheduled runs stopped firing for that project.
-- [Workers AI analytics query example](https://cfhelp.guide/learn/workers-ai-usage-api/) — a non-Cloudflare reference for the `aiInferenceAdaptiveGroups` / `totalNeurons` query shape; implementation must validate the schema and permissions against the five accounts.
+- [Workers AI analytics query example](https://cfhelp.guide/learn/workers-ai-usage-api/) — a non-Cloudflare reference for the `aiInferenceAdaptiveGroups` / `totalNeurons` query shape; implementation must validate the schema and permissions against each configured account.
 
 ## Builder review
 

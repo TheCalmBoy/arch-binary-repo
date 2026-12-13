@@ -28,12 +28,12 @@ Supported `reason` values are `package_intake`, `build_repair`, and `upstream_ch
 
 ## Account and usage configuration
 
-The router supports five independent account slots. For each slot, configure these Worker secrets:
+The account count is driven by the ordered `CF_ACCOUNT_IDS` Worker secret, which must contain a JSON array of Cloudflare account IDs. The router supports up to 100 accounts and checks analytics in batches of five to stay below the Worker outgoing-connection limit. Each list position maps to a numbered token secret:
 
-- `CF_ACCOUNT_ID_1` through `CF_ACCOUNT_ID_5`
-- `CF_API_TOKEN_1` through `CF_API_TOKEN_5`
+- `CF_ACCOUNT_IDS`: for example, `["0123456789abcdef0123456789abcdef","abcdef0123456789abcdef0123456789"]`
+- `CF_API_TOKEN_1` for the first ID, `CF_API_TOKEN_2` for the second, and so on
 
-Each account token needs permission to invoke Workers AI and **Account Analytics Read**. Analytics is the usage source. The router queries the current UTC day and calculates `max(0, daily_cap - totalNeurons)` separately for each account. The default cap is 10,000 Neurons per account per day. Set `DAILY_NEURON_CAP_1` through `DAILY_NEURON_CAP_5` as Worker variables only when a particular account has a different allowance; otherwise the optional shared `DAILY_NEURON_CAP` default applies. The five account balances are never combined into one assumed balance.
+Each account token needs permission to invoke Workers AI and **Account Analytics Read**. Analytics is the usage source. The router queries the current UTC day and calculates `max(0, daily_cap - totalNeurons)` separately for each account. The default cap is 10,000 Neurons per account per day. Set `DAILY_NEURON_CAP_1`, `DAILY_NEURON_CAP_2`, etc. as Worker variables only when a particular account has a different allowance; otherwise the optional shared `DAILY_NEURON_CAP` default applies. Account balances are never combined into one assumed balance. The token number always matches the account's position in `CF_ACCOUNT_IDS`; when changing the order, move the matching numbered tokens and per-account caps with it. Duplicate IDs and malformed lists are rejected.
 
 After a successful or ambiguous inference, the Durable Object marks that account `analytics-pending`. It will not be selected again until a later analytics response shows usage has advanced. This avoids substituting a locally estimated usage number when Cloudflare's analytics is late. If all balances are unknown, pending, or exhausted, the router returns an error and the calling package task can be retried later.
 
@@ -59,7 +59,7 @@ Never commit account tokens or the GitHub-to-Worker bearer secret. Rotate any to
    unset router_auth
    ```
 
-4. Set the five account IDs and five account tokens as Worker secrets. Use tokens scoped to their respective accounts, with only Workers AI invocation and Account Analytics Read.
-5. Check `GET /health`, then call authenticated `GET /v1/status` and confirm all five accounts show a fresh analytics reading before enabling AI intake.
+4. Set the `CF_ACCOUNT_IDS` JSON array and the matching numbered account token secrets as Worker secrets. Use tokens scoped to their respective accounts, with only Workers AI invocation and Account Analytics Read. The list may contain 1–100 unique IDs; an account whose matching token is missing remains visible as `not_configured`.
+5. Check `GET /health`, then call authenticated `GET /v1/status` and confirm each configured account shows a fresh analytics reading before enabling AI intake. The response includes `account_count`.
 
 `wrangler deploy --dry-run` checks the bundle and Durable Object binding without deploying. The Worker logs request IDs, account aliases, and error categories only; do not add authorization headers, prompts, source files, or model output to logs.
