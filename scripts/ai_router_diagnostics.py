@@ -2,6 +2,7 @@
 """Summarize AI router failures without exposing response content."""
 import re
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -72,4 +73,12 @@ if __name__ == "__main__":
         response = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError):
         response = None
-    print(summarize_failure(response, sys.argv[2]))
+    summary = summarize_failure(response, sys.argv[2])
+    print(summary)
+    diagnostics_path = os.environ.get("ROUTER_DIAGNOSTICS_PATH")
+    if diagnostics_path:
+        Path(diagnostics_path).write_text(summary + "\n", encoding="utf-8")
+    step_summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if step_summary_path:
+        with open(step_summary_path, "a", encoding="utf-8") as step_summary:
+            step_summary.write("## AI router failure\n\n" + summary + "\n")

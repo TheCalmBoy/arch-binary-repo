@@ -92,6 +92,7 @@ jobs:
           RUN_ATTEMPT: ${{ github.run_attempt }}
           EVIDENCE_PATH: ${{ runner.temp }}/package-intake-evidence.json
           RESPONSE_PATH: ${{ runner.temp }}/router-response.json
+          ROUTER_DIAGNOSTICS_PATH: ${{ runner.temp }}/router-diagnostics.txt
         run: |
           test -n "$AI_ROUTER_AUTH" || { echo 'AI_ROUTER_AUTH secret is not configured' >&2; exit 1; }
           test -n "$AI_ROUTER_URL" || { echo 'AI_ROUTER_URL repository variable is not configured' >&2; exit 1; }
@@ -117,7 +118,10 @@ jobs:
           ROUTER_CURL_STATUS=$?
           set -e
           if [[ "$ROUTER_CURL_STATUS" -ne 0 ]]; then
-            echo "::error::AI router transport failed (curl exit $ROUTER_CURL_STATUS)."
+            diagnostic="AI router transport failed (curl exit $ROUTER_CURL_STATUS)."
+            printf '%s\n' "$diagnostic" > "$ROUTER_DIAGNOSTICS_PATH"
+            printf '## AI router failure\n\n%s\n' "$diagnostic" >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::$diagnostic"
             exit "$ROUTER_CURL_STATUS"
           fi
           if [[ "$ROUTER_HTTP_STATUS" != '200' ]]; then
@@ -173,6 +177,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           JOB_STATUS: ${{ job.status }}
+          DIAGNOSTICS_PATH: ${{ runner.temp }}/router-diagnostics.txt
         run: |
-          gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" \
-            --body "Package intake job finished with status: $JOB_STATUS. Check this workflow run and the linked pull request for details."
+          comment="Package intake job finished with status: $JOB_STATUS. Check this workflow run and the linked pull request for details."
+          if [[ -s "$DIAGNOSTICS_PATH" ]]; then
+            comment+=$'\n\n'
+            comment+="AI router: $(<"$DIAGNOSTICS_PATH")"
+          fi
+          gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$comment"
