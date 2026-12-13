@@ -22,7 +22,7 @@ test("fallback time shrinks with the shared request deadline", () => {
   assert.equal(modelAttemptTimeoutMs(deadline, () => now + 80_000), 15_000);
 });
 
-test("five fully timed-out model attempts stay inside the router deadline", () => {
+test("fully timed-out fallback attempts stay inside the router deadline", () => {
   const start = 1_000;
   const deadline = start + REQUEST_DEADLINE_MS;
   let now = start;
