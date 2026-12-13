@@ -47,7 +47,7 @@ The catalog's optional `acquisition` field sets the dashboard category to `upstr
 
 ### Included test package: Flectar Mail
 
-`packages/flectar-mail/` repackages Flectar's official x86_64 `.deb` into a native Arch package. The PKGBUILD verifies the upstream SHA-256 and extracts the Debian data archive into the Arch package root; it does not run debtap or execute Debian maintainer scripts. The Debian control dependencies were mapped to Arch packages and the Secret Service/keyring is documented as an optional dependency. This tracks the current upstream release pin; update the version, release tag, asset URL, and SHA-256 together when Flectar publishes another release.
+`packages/flectar-mail/` repackages Flectar's official x86_64 `.deb` into an Arch package. The PKGBUILD verifies the upstream SHA-256 and extracts the Debian data archive into the Arch package root; it does not run debtap or execute Debian maintainer scripts. The Debian control dependencies were mapped to Arch packages and the Secret Service/keyring is documented as an optional dependency. Debug-symbol splitting is disabled. This tracks the current upstream release pin; update the version, release tag, asset URL, and SHA-256 together when Flectar publishes another release.
 
 ### Included package: Nimbra Mail
 

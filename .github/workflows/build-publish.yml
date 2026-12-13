@@ -137,6 +137,12 @@ jobs:
             "repository/$REPO_NAME.files" "repository/$REPO_NAME.files.sig" \
             site/status.json site/repo-key.asc \
             --repo "$GITHUB_REPOSITORY" --clobber
+          while IFS= read -r asset; do
+            [[ "$asset" == *.pkg.tar.zst || "$asset" == *.pkg.tar.zst.sig ]] || continue
+            [[ -f "repository/$asset" ]] || \
+              gh release delete-asset "$REPO_RELEASE_TAG" "$asset" \
+                --repo "$GITHUB_REPOSITORY" --yes
+          done < <(gh release view "$REPO_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
       - uses: actions/upload-pages-artifact@v3
         if: steps.publish.outputs.published == 'true'
         with:

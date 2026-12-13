@@ -22,6 +22,35 @@ unset REPO_GPG_PRIVATE_KEY
 gpg --batch --list-secret-keys "$REPO_GPG_KEY_ID" >/dev/null
 python "$GITHUB_WORKSPACE/scripts/restore-previous.py" "$REPO_BASE_URL" "$repo_name" "$repo_dir"
 
+declare -A updated_bases=()
+declare -A new_packages=()
+for package in "${packages[@]}"; do
+  info=$(bsdtar -xOf "$package" .PKGINFO)
+  pkgbase=$(awk -F ' = ' '$1 == "pkgbase" {print $2; exit}' <<< "$info")
+  pkgname=$(awk -F ' = ' '$1 == "pkgname" {print $2; exit}' <<< "$info")
+  updated_bases["$pkgbase"]=1
+  new_packages["$pkgbase:$pkgname"]=1
+done
+
+stale_names=()
+stale_files=()
+shopt -s nullglob
+for existing in "$repo_dir"/*.pkg.tar.zst; do
+  info=$(bsdtar -xOf "$existing" .PKGINFO)
+  old_base=$(awk -F ' = ' '$1 == "pkgbase" {print $2; exit}' <<< "$info")
+  old_name=$(awk -F ' = ' '$1 == "pkgname" {print $2; exit}' <<< "$info")
+  if [[ -n "${updated_bases[$old_base]+x}" && -z "${new_packages[$old_base:$old_name]+x}" ]]; then
+    stale_names+=("$old_name")
+    stale_files+=("$existing")
+  fi
+done
+if ((${#stale_names[@]})); then
+  repo-remove --remove --sign --key "$REPO_GPG_KEY_ID" "$repo_dir/$repo_name.db.tar.zst" "${stale_names[@]}"
+  for package in "${stale_files[@]}"; do
+    rm -f "$package" "$package.sig"
+  done
+fi
+
 db_packages=()
 for package in "${packages[@]}"; do
   python "$GITHUB_WORKSPACE/scripts/validate-package.py" "$(bsdtar -xOf "$package" .PKGINFO | awk -F ' = ' '$1 == "pkgbase" {print $2; exit}')" "$package"

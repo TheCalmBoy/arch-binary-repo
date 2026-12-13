@@ -4,6 +4,7 @@ pkgbase = flectar-mail
 	pkgrel = 1
 	url = https://flectar.com/mail/
 	arch = x86_64
+	options = !debug
 	license = AGPL-3.0-only
 	depends = glibc
 	depends = dbus
