@@ -6,10 +6,12 @@ on:
     paths:
       - 'scripts/**'
       - '.github/workflows/test-python.yml'
+      - '.github/workflows/package-intake.yml'
   pull_request:
     paths:
       - 'scripts/**'
       - '.github/workflows/test-python.yml'
+      - '.github/workflows/package-intake.yml'
   workflow_dispatch:
 
 permissions:

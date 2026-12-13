@@ -126,6 +126,19 @@ jobs:
           fi
           python3 scripts/validate-ai-patch.py "$PKGBASE" "$RESPONSE_PATH" "$EVIDENCE_PATH"
           git diff --check
+      - name: Build and validate candidate in a secretless Arch container
+        env:
+          PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
+        run: |
+          set -euo pipefail
+          preflight="$RUNNER_TEMP/package-preflight"
+          mkdir -p "$preflight/packages/$PKGBASE" "$preflight/scripts"
+          cp -a "packages/$PKGBASE/." "$preflight/packages/$PKGBASE/"
+          cp scripts/build-package.sh scripts/validate-package.py "$preflight/scripts/"
+          docker run --rm --pull=always \
+            --volume "$preflight:/workspace" --workdir /workspace \
+            --env GITHUB_WORKSPACE=/workspace \
+            archlinux:base-devel bash scripts/build-package.sh "$PKGBASE"
       - name: Prepare pull request description
         env:
           SOURCE_TYPE: ${{ needs.authorize.outputs.source_type }}
@@ -137,7 +150,7 @@ jobs:
           python3 - <<'PY'
           import os, pathlib
           body = [f"Automated package candidate from issue #{os.environ['ISSUE_NUMBER']}.", "",
-                  "Review the PKGBUILD, source URLs, checksums, dependencies, support files, and installed files. The intake job did not execute the recipe. It will only build in the existing secretless package build workflow after this PR is merged."]
+                  "Review the PKGBUILD, source URLs, checksums, dependencies, support files, and installed files. The candidate passed a makepkg build and package validation in a secretless Arch container before this PR was opened. This build does not install or run the packaged application."]
           if os.environ['SOURCE_TYPE'] == 'aur':
               report = pathlib.Path(os.environ['REVIEW_PATH'])
               body += ["", report.read_text() if report.exists() else "AI recipe review was not produced; review the files manually."]
