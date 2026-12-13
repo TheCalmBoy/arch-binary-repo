@@ -1,38 +1,220 @@
 name: Check upstream GitHub releases
 
 on:
-  schedule:
-    - cron: '13 3 * * *'
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'packages/**'
-      - 'scripts/check-upstream-releases.py'
-      - '.github/workflows/check-upstream-releases.yml'
+  workflow_call:
+
+concurrency:
+  group: arch-binary-upstream-release-check
+  cancel-in-progress: false
 
 permissions:
-  contents: write
+  contents: read
   pull-requests: write
+  actions: write
 
 jobs:
   update:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+      matrix: ${{ steps.check.outputs.matrix }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - id: check
-        run: python3 scripts/check-upstream-releases.py
-      - name: Open or update upstream release PR
+        run: |
+          python3 scripts/check-upstream-releases.py
+          packages=$(git diff --name-only -- packages/ | awk -F/ 'NF == 3 && $1 == "packages" {print $2}' | sort -u)
+          if [ -z "$packages" ]; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+            echo 'matrix={"include":[]}' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --binary -- packages/ > update.patch
+          matrix=$(printf '%s\n' "$packages" | python3 -c 'import json,sys; print(json.dumps({"include":[{"pkgbase":x.strip()} for x in sys.stdin if x.strip()]}))')
+          echo 'changed=true' >> "$GITHUB_OUTPUT"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
         if: steps.check.outputs.changed == 'true'
+        with:
+          name: deterministic-upstream-patch
+          path: |
+            update.patch
+            updates.json
+          if-no-files-found: error
+          retention-days: 2
+
+  build:
+    needs: update
+    if: needs.update.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.update.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: deterministic-upstream-patch
+      - name: Apply exact release update and build package
+        env:
+          PKGBASE: ${{ matrix.pkgbase }}
+        run: |
+          git apply --check update.patch
+          git apply update.patch
+          mkdir -p build-logs
+          set +e
+          bash scripts/build-package.sh "$PKGBASE" 2>&1 | tee "build-logs/$PKGBASE.log"
+          result=${PIPESTATUS[0]}
+          set -e
+          if [ "$result" -eq 0 ]; then echo success > "build-logs/$PKGBASE.status"; else echo failure > "build-logs/$PKGBASE.status"; fi
+          exit "$result"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: upstream-build-${{ matrix.pkgbase }}
+          path: |
+            build-logs/${{ matrix.pkgbase }}.log
+            build-logs/${{ matrix.pkgbase }}.status
+          if-no-files-found: warn
+          retention-days: 14
+
+  repair:
+    needs: [update, build]
+    if: always() && needs.update.outputs.changed == 'true' && needs.build.result == 'failure'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.update.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: deterministic-upstream-patch
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: upstream-build-*
+          path: build-logs
+          merge-multiple: true
+      - id: need
+        env:
+          PKGBASE: ${{ matrix.pkgbase }}
+        run: |
+          if [ -f "build-logs/$PKGBASE.status" ] && [ "$(cat "build-logs/$PKGBASE.status")" = failure ]; then
+            echo 'required=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'required=false' >> "$GITHUB_OUTPUT"
+          fi
+      - id: existing
+        if: steps.need.outputs.required == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PKGBASE: ${{ matrix.pkgbase }}
+        run: |
+          count=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open \
+            --head "automation/upstream-recipe-repair-$PKGBASE" --json number --jq 'length')
+          if [ "$count" -gt 0 ]; then echo 'open=true' >> "$GITHUB_OUTPUT"; else echo 'open=false' >> "$GITHUB_OUTPUT"; fi
+      - name: Prepare bounded repair request
+        if: steps.need.outputs.required == 'true' && steps.existing.outputs.open != 'true'
+        env:
+          PKGBASE: ${{ matrix.pkgbase }}
+          RUN_ID: ${{ github.run_id }}
+          EVIDENCE_PATH: ${{ runner.temp }}/release-evidence.json
+          LOG_PATH: build-logs/${{ matrix.pkgbase }}.log
+        run: |
+          git apply --check update.patch
+          git apply update.patch
+          python3 - "$PKGBASE" "$RUN_ID" "$EVIDENCE_PATH" "$LOG_PATH" "$RUNNER_TEMP/router-request.json" <<'PY'
+          import json, pathlib, sys
+          pkgbase, run_id, evidence_path, log_path, output_path = sys.argv[1:]
+          source = json.loads(pathlib.Path('updates.json').read_text())[pkgbase]
+          pathlib.Path(evidence_path).write_text(json.dumps(source))
+          folder = pathlib.Path('packages') / pkgbase
+          files = [{'path': f'{folder.as_posix()}/{name}', 'content': (folder / name).read_text()} for name in ('PKGBUILD', '.SRCINFO', 'package.toml')]
+          payload = {
+              'request_id': f'upstream-{run_id}-{pkgbase}', 'pkgbase': pkgbase,
+              'reason': 'build_repair', 'session_key': f'upstream-{pkgbase}',
+              'files': files, 'upstream_evidence': json.dumps(source),
+              'build_log_excerpt': pathlib.Path(log_path).read_text(errors='replace')[-8000:]
+          }
+          pathlib.Path(output_path).write_text(json.dumps(payload))
+          PY
+      - name: Ask router for one recipe repair proposal
+        id: repair
+        if: steps.need.outputs.required == 'true' && steps.existing.outputs.open != 'true'
+        env:
+          AI_ROUTER_AUTH: ${{ secrets.AI_ROUTER_AUTH }}
+          AI_ROUTER_URL: ${{ vars.AI_ROUTER_URL }}
+          PKGBASE: ${{ matrix.pkgbase }}
+          EVIDENCE_PATH: ${{ runner.temp }}/release-evidence.json
+          RESPONSE_PATH: ${{ runner.temp }}/router-response.json
+        run: |
+          test -n "$AI_ROUTER_AUTH" || { echo 'AI_ROUTER_AUTH secret is not configured' >&2; exit 1; }
+          test -n "$AI_ROUTER_URL" || { echo 'AI_ROUTER_URL repository variable is not configured' >&2; exit 1; }
+          curl --fail-with-body --silent --show-error --max-time 120 \
+            -H "Authorization: Bearer $AI_ROUTER_AUTH" -H 'Content-Type: application/json' \
+            --data-binary "@$RUNNER_TEMP/router-request.json" \
+            "${AI_ROUTER_URL%/}/v1/repair" > "$RESPONSE_PATH"
+          python3 scripts/validate-ai-patch.py "$PKGBASE" "$RESPONSE_PATH" "$EVIDENCE_PATH"
+          git diff --check
+          python3 scripts/catalog.py >/dev/null
+      - name: Open human review PR for recipe repair
+        if: steps.need.outputs.required == 'true' && steps.existing.outputs.open != 'true' && steps.repair.outcome == 'success'
         uses: peter-evans/create-pull-request@v8
         with:
-          branch: automation/upstream-release-updates
-          delete-branch: true
-          title: 'Update packages from upstream releases'
-          commit-message: 'chore: update packages from upstream releases'
+          token: ${{ github.token }}
+          branch: automation/upstream-recipe-repair-${{ matrix.pkgbase }}
+          delete-branch: false
+          title: 'Repair ${{ matrix.pkgbase }} for upstream release'
+          commit-message: 'fix: adapt ${{ matrix.pkgbase }} to upstream release'
           body: |
-            This PR updates package versions only when a matching GitHub release asset and its upstream SHA-256 entry are both present.
+            The configured upstream asset and its SHA-256 manifest entry were verified. The deterministic version update failed its isolated Arch build, so this PR contains one bounded AI-proposed recipe repair.
 
-            The updater did not source or execute any PKGBUILD. Review the upstream release notes, package source, dependency changes, and checksum manifest before merging.
+            Review the PKGBUILD behavior and build log. The repair job did not execute the recipe and preserved the verified asset URL and checksum. This PR must pass the normal secretless pull-request build before merge.
+
+  commit:
+    needs: [update, build]
+    if: needs.update.outputs.changed == 'true' && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: true
+          token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: deterministic-upstream-patch
+      - name: Commit verified deterministic update
+        run: |
+          git apply --check update.patch
+          git apply update.patch
+          git diff --check
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add packages/
+          git commit -m 'chore: update verified upstream releases'
+          git push origin HEAD:main
+      - name: Start normal package build and publish workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build-publish.yml --repo "$GITHUB_REPOSITORY" --ref main

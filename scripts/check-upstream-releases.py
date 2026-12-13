@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ROOT / "packages"
 NAME = re.compile(r"^[A-Za-z0-9._+-]+$")
 SHA256 = re.compile(r"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$")
+UPDATE_EVIDENCE = {}
 
 
 def get_json(url):
@@ -138,6 +139,15 @@ def update_package(folder, data):
 
     pkgbuild_path.write_text(pkgbuild, encoding="utf-8")
     srcinfo_path.write_text(srcinfo, encoding="utf-8")
+    asset = {item["name"]: item for item in release.get("assets", [])}[asset_name]
+    UPDATE_EVIDENCE[folder.name] = {
+        "repository": repo,
+        "release_tag": tag,
+        "release_notes": str(release.get("body", ""))[:7000],
+        "asset_name": asset_name,
+        "asset_url": asset["browser_download_url"],
+        "asset_sha256": checksum,
+    }
     return f"{folder.name}: updated to {version} ({tag}), SHA-256 verified from {data['checksum_asset']}"
 
 
@@ -167,6 +177,8 @@ def main():
         with open(output_path, "a", encoding="utf-8") as output:
             output.write(f"changed={'true' if updates else 'false'}\n")
             output.write(f"packages={','.join(updates)}\n")
+    if updates:
+        Path("updates.json").write_text(json.dumps(UPDATE_EVIDENCE, ensure_ascii=False), encoding="utf-8")
     if errors:
         raise SystemExit("upstream release check needs attention: " + "; ".join(errors))
 

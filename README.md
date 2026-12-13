@@ -5,7 +5,8 @@ This repository builds x86_64 Arch packages and publishes the signed pacman repo
 ## What it automates
 
 - Imports an AUR package by name without running its PKGBUILD.
-- Checks AUR snapshots daily and opens a pull request when a recipe changes.
+- Accepts immediate package requests through a GitHub issue form from repository collaborators with write access.
+- Checks AUR snapshots daily and opens a pull request when a recipe changes. Exact GitHub release version/checksum updates are built in an isolated Arch job and committed directly only after the clean build succeeds.
 - Builds each changed package in its own short-lived Arch Linux container as an unprivileged user, with no GitHub token or signing key available to the package build.
 - Continues other package builds if one fails. Successful updates can publish while failed packages retain their prior published version.
 - Validates package metadata and archive paths, signs successful packages, updates the repo database, uploads package assets to a fixed GitHub Release, and deploys the small dashboard to GitHub Pages.
@@ -18,8 +19,9 @@ The project intentionally does not guess how to turn any arbitrary upstream rele
 1. Create a **public** GitHub repository from these files. GitHub Pages is used only for the small dashboard and is available on GitHub Free for public repositories. In **Settings → Pages**, choose **GitHub Actions** as the publishing source. Pacman downloads packages and database files from GitHub Release assets.
 2. Create a dedicated GPG signing key for this repository. Store the private key in the Actions secret `REPO_GPG_PRIVATE_KEY` and its full key ID in the Actions variable `REPO_GPG_KEY_ID`. The workflow expects an unattended key; use a key dedicated to this repo, keep it out of the source tree, and protect the GitHub account and repository settings. Do not reuse your personal signing key.
 3. Optionally add the Actions variables `REPO_NAME` (default: `myrepo`), `REPO_RELEASE_TAG` (default: `repository`), and `REPO_BASE_URL` (defaults to `https://github.com/OWNER/REPOSITORY/releases/download/repository`). `REPO_NAME` is the pacman section name; `REPO_RELEASE_TAG` is the stable release tag that holds repository assets. `REPO_BASE_URL` can override the default asset URL.
-4. Confirm the repository's default branch is named `main`, or update the workflow branch filters to match it. Allow Actions to create pull requests: **Settings → Actions → General → Workflow permissions → Read and write permissions**. Package build jobs get read-only access; the publishing job gets write access to update the fixed Release, and the AUR update workflow requests write access to open review PRs.
+4. Confirm the repository's default branch is named `main`, or update the workflow branch filters to match it. Under **Settings → Actions → General → Workflow permissions**, select **Read and write permissions** and enable **Allow GitHub Actions to create and approve pull requests**. Package build jobs get read-only access; the publishing job gets write access to update the fixed Release, and trusted intake/update jobs request write access to open review PRs.
 5. Add a reviewed package, then merge it to `main`. The first successful workflow publishes the package repository.
+6. Deploy the optional AI router and maintenance heartbeat using the instructions in [`workers/ai-router/README.md`](workers/ai-router/README.md) and [`workers/maintenance-heartbeat/README.md`](workers/maintenance-heartbeat/README.md). Configure `AI_ROUTER_URL` as a repository variable and `AI_ROUTER_AUTH` as an Actions secret before enabling GitHub release package intake.
 
 For example, create an unattended dedicated key locally and upload the private export directly to GitHub Secrets with the GitHub CLI (the key is never written to this repository):
 
@@ -33,21 +35,34 @@ gh variable set REPO_GPG_KEY_ID --body FULL_KEY_ID
 
 The private key has no passphrase because repository signing runs unattended. Treat the Actions secret as a production signing credential: restrict repository administration, keep the workflow off untrusted pull request events, and rotate the key if it is exposed. The private key is imported only in the publisher job after package builds finish. Package signing remains required for pacman clients.
 
-## Add an AUR package
+## Request a package without cloning
 
-Run this locally from a clone of the repository:
+Once the `package-intake.yml` workflow is merged to `main` and GitHub Actions is allowed to create pull requests, open **Issues → Add a package**. Pick any package base that ends in `-bin`.
+
+- For an AUR package, enter its exact `-bin` package base. The workflow imports its recipe without running it; no AI account is needed for this path.
+- For an upstream GitHub release, enter `owner/repository` and the exact release asset filename. This path uses the optional Cloudflare AI router to prepare a candidate recipe.
+
+The issue author must have write, maintain, or admin access. The workflow opens a review PR; it builds without signing credentials and publishes only after you merge that PR. You do not need to clone the repository or edit files locally to request a package.
+
+## Maintainer-only local AUR import
+
+Maintainers can also import an AUR snapshot from a local clone:
 
 ```bash
-python3 scripts/add-aur-package.py package-name
+python3 scripts/add-aur-package.py package-name-bin
 ```
 
 The helper downloads the AUR snapshot but does not execute it. Review `PKGBUILD`, `.SRCINFO`, patches, install scripts, and source URLs/checksums. Then commit the new `packages/<pkgbase>/` directory. The daily update workflow creates a review PR when the tracked AUR recipe changes; merge after reviewing the diff. Recipe PRs do not get signing secrets and are not built before merge.
 
-The catalog's optional `acquisition` field sets the dashboard category to `upstream-binary`, `aur-binary`, `aur-source`, `github-source`, or `custom`. The AUR import helper guesses `aur-binary` only for package bases ending in `-bin`; correct that metadata when the PKGBUILD uses another naming convention. This label is descriptive and does not change the PKGBUILD build behavior.
+Every catalog package base and published package name must end in `-bin`. The `acquisition` field describes whether a package comes from an upstream binary release, an AUR binary recipe, or a maintained custom recipe; it does not change the PKGBUILD behavior.
 
-### Included test package: Flectar Mail
+## Daily maintenance and deterministic updates
 
-`packages/flectar-mail/` repackages Flectar's official x86_64 `.deb` into an Arch package. The PKGBUILD verifies the upstream SHA-256 and extracts the Debian data archive into the Arch package root; it does not run debtap or execute Debian maintainer scripts. The Debian control dependencies were mapped to Arch packages and the Secret Service/keyring is documented as an optional dependency. Debug-symbol splitting is disabled. The release checker opens a review PR when Flectar publishes a matching release asset and checksum entry.
+The Cloudflare maintenance heartbeat dispatches `daily-maintenance` once per day at 03:23 UTC. The workflow refreshes AUR snapshots and then checks configured GitHub releases. An exact release asset plus its SHA-256 manifest entry allows a version/checksum-only update. Each changed recipe is built in a separate secretless Arch job; only if every build succeeds does a separate job commit those limited changes to `main` and dispatch the normal build/publish workflow. AUR recipe changes still require a human-reviewed PR. Missing assets, checksum entries, or expected metadata stop the deterministic update and leave the last published package in place.
+
+### Included package: Flectar Mail
+
+`packages/flectar-mail-bin/` repackages Flectar's official x86_64 `.deb` into an Arch package. Its Arch package name ends in `-bin`; the recipe verifies the upstream SHA-256 and extracts the Debian data archive without running debtap or Debian maintainer scripts. It replaces the prior `flectar-mail` package name during upgrade. The Debian control dependencies were mapped to Arch packages and the Secret Service/keyring is documented as an optional dependency. Debug-symbol splitting is disabled.
 
 ### Included package: Nimbra Mail
 
@@ -60,10 +75,10 @@ The catalog's optional `acquisition` field sets the dashboard category to `upstr
 - Missing assets or checksums stop that package's automatic update for manual review. Upstream release PRs must be reviewed and merged before the package build and publish workflow runs.
 - The deterministic checks do not depend on an AI API. AI could later add an optional release-note summary to PRs, but it should not select assets, change checksums, or approve updates.
 
-To maintain a non-AUR package, create `packages/<pkgbase>/package.toml` with:
+To maintain a non-AUR package, create `packages/<pkgbase>/package.toml` with a `-bin` package base, for example:
 
 ```toml
-pkgbase = "example"
+pkgbase = "example-bin"
 source = "custom"
 ```
 
@@ -74,9 +89,9 @@ Add a reviewed `PKGBUILD` and matching `.SRCINFO`. Do not generate or refresh `.
 Import the public repository key from the fixed GitHub Release and locally trust it once:
 
 ```bash
-curl -fsS https://github.com/OWNER/REPOSITORY/releases/download/repository/repo-key.asc -o /tmp/myrepo-key.asc
+curl -fL https://github.com/TheCalmBoy/arch-binary-repo/releases/download/repository/repo-key.asc -o /tmp/myrepo-key.asc
 sudo pacman-key --add /tmp/myrepo-key.asc
-sudo pacman-key --lsign-key FULL_KEY_ID
+sudo pacman-key --lsign-key A8CB77F6A2823A5A
 ```
 
 Add this section to `/etc/pacman.conf`, replacing the URL and section name as needed:
@@ -84,7 +99,7 @@ Add this section to `/etc/pacman.conf`, replacing the URL and section name as ne
 ```ini
 [myrepo]
 SigLevel = Required DatabaseOptional
-Server = https://github.com/OWNER/REPOSITORY/releases/download/repository
+Server = https://github.com/TheCalmBoy/arch-binary-repo/releases/download/repository
 ```
 
 Then install and update normally:
@@ -98,9 +113,11 @@ Do not set `TrustAll`. A repository package signature is checked against the loc
 
 ## Failure and retention behavior
 
-Build jobs are independent and use `fail-fast: false`. If one fails, other configured packages still build. The publisher restores the live repository and verifies its existing package and database signatures before applying successful package updates. A failed package's last known-good version stays in the database. New package assets are uploaded before the repository database assets. GitHub Release assets update one at a time, so a client refreshing during the short publish window may need to retry. The Pages dashboard deploys separately and contains no package archives.
+Build jobs are independent and use `fail-fast: false`. If one fails, other configured packages still build. The publisher restores the live repository and verifies its existing package and database signatures before applying successful package updates. A failed package's last known-good version stays in the database. Before replacing live Release assets, publishing creates a temporary `recovery-<run-id>` Release with the previous database and any package assets about to be overwritten. It fetches the new database and signature back from GitHub, compares them with the staged files, and verifies the signature before deleting the recovery Release. If publication fails before verification, restore its assets with `gh release download recovery-RUN_ID --repo OWNER/REPOSITORY --dir recovery` followed by `gh release upload repository recovery/* --repo OWNER/REPOSITORY --clobber`. GitHub Release assets update one at a time, so a client refreshing during the short publish window may need to retry. The Pages dashboard deploys separately and contains no package archives.
 
-Daily builds compare each recipe hash and latest AUR version with the deployed `status.json`. Use **Actions → Build and publish Arch repository → Run workflow → force** to rebuild all configured packages. Per-package build logs are retained as workflow artifacts for 14 days; failed builds also appear in the Actions run, while failed packages retain their last published version.
+Build runs compare each recipe hash and latest AUR version with the deployed `status.json`. Use **Actions → Build and publish Arch repository → Run workflow → force** to rebuild all configured packages. Per-package build logs are retained as workflow artifacts for 14 days; failed builds also appear in the Actions run, while failed packages retain their last published version.
+
+The daily check depends on the Cloudflare heartbeat Worker because GitHub scheduled workflows can be delayed or skipped. You can manually run **Daily package maintenance** in Actions at any time. If a verified release update fails its isolated build, the optional router may propose one PKGBUILD repair in a review PR; it must preserve the exact upstream asset URL and checksum, and the normal secretless PR build must pass before merge. If the router is unavailable, the deterministic update remains uncommitted and the workflow reports the failure. If an issue intake failed, reopen the issue to retry; intake is serialized so duplicate package requests cannot race each other.
 
 GitHub Pages has a 1 GB maximum published site size and a soft 100 GB monthly bandwidth limit. Here, Pages carries only the small dashboard; GitHub Release assets carry package downloads. GitHub documents Releases as an alternative when Pages quotas become a concern, but does not promise unlimited bandwidth. [GitHub Pages limits](https://docs.github.com/en/pages/getting-started-with-github-pages/github-pages-limits)
 

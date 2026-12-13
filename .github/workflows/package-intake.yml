@@ -1,0 +1,128 @@
+name: Add package from issue
+
+on:
+  issues:
+    types: [opened, reopened]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: package-intake
+  cancel-in-progress: false
+
+jobs:
+  authorize:
+    if: startsWith(github.event.issue.title, 'Add package:')
+    runs-on: ubuntu-latest
+    outputs:
+      allowed: ${{ steps.permission.outputs.allowed }}
+      pkgbase: ${{ steps.fields.outputs.pkgbase }}
+      source_type: ${{ steps.fields.outputs.source_type }}
+      aur_name: ${{ steps.fields.outputs.aur_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: fields
+        run: python3 scripts/package-intake.py fields
+      - id: permission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+        run: |
+          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ISSUE_AUTHOR/permission" --jq '.permission' 2>/dev/null || true)
+          case "$permission" in admin|maintain|write) echo 'allowed=true' >> "$GITHUB_OUTPUT" ;; *) echo 'allowed=false' >> "$GITHUB_OUTPUT" ;; esac
+
+  reject-untrusted:
+    needs: authorize
+    if: needs.authorize.result == 'success' && needs.authorize.outputs.allowed != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Explain access requirement
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" \
+            --body 'Automation was not started: package intake is limited to repository collaborators with write, maintain, or admin access.'
+
+  intake:
+    needs: authorize
+    if: needs.authorize.result == 'success' && needs.authorize.outputs.allowed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Import AUR recipe snapshot
+        if: needs.authorize.outputs.source_type == 'aur'
+        env:
+          AUR_NAME: ${{ needs.authorize.outputs.aur_name }}
+        run: python3 scripts/add-aur-package.py "$AUR_NAME"
+      - name: Prepare GitHub release candidate and evidence
+        if: needs.authorize.outputs.source_type == 'github'
+        env:
+          INTAKE_EVIDENCE_PATH: ${{ runner.temp }}/package-intake-evidence.json
+        run: python3 scripts/package-intake.py prepare-github
+      - name: Request bounded recipe patch
+        if: needs.authorize.outputs.source_type == 'github'
+        env:
+          AI_ROUTER_AUTH: ${{ secrets.AI_ROUTER_AUTH }}
+          AI_ROUTER_URL: ${{ vars.AI_ROUTER_URL }}
+          PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          EVIDENCE_PATH: ${{ runner.temp }}/package-intake-evidence.json
+          RESPONSE_PATH: ${{ runner.temp }}/router-response.json
+        run: |
+          test -n "$AI_ROUTER_AUTH" || { echo 'AI_ROUTER_AUTH secret is not configured' >&2; exit 1; }
+          test -n "$AI_ROUTER_URL" || { echo 'AI_ROUTER_URL repository variable is not configured' >&2; exit 1; }
+          python3 - "$PKGBASE" "$ISSUE_NUMBER" "$RUN_ID" "$RUN_ATTEMPT" "$EVIDENCE_PATH" "$RUNNER_TEMP/router-request.json" <<'PY'
+          import json, pathlib, sys
+          pkgbase, issue, run_id, run_attempt, evidence_path, output_path = sys.argv[1:]
+          folder = pathlib.Path('packages') / pkgbase
+          files = [{'path': f'{folder.as_posix()}/{name}', 'content': (folder / name).read_text()} for name in ('PKGBUILD', '.SRCINFO', 'package.toml')]
+          payload = {
+              'request_id': f'issue-{issue}-run-{run_id}-attempt-{run_attempt}', 'pkgbase': pkgbase,
+              'reason': 'package_intake', 'session_key': f'issue-{issue}',
+              'files': files, 'upstream_evidence': pathlib.Path(evidence_path).read_text(),
+              'build_log_excerpt': ''
+          }
+          pathlib.Path(output_path).write_text(json.dumps(payload))
+          PY
+          curl --fail-with-body --silent --show-error --max-time 120 \
+            -H "Authorization: Bearer $AI_ROUTER_AUTH" -H 'Content-Type: application/json' \
+            --data-binary "@$RUNNER_TEMP/router-request.json" \
+            "${AI_ROUTER_URL%/}/v1/repair" > "$RESPONSE_PATH"
+          python3 scripts/validate-ai-patch.py "$PKGBASE" "$RESPONSE_PATH" "$EVIDENCE_PATH"
+          git diff --check
+      - name: Open package review PR
+        uses: peter-evans/create-pull-request@v8
+        with:
+          token: ${{ github.token }}
+          branch: package-intake/issue-${{ github.event.issue.number }}
+          delete-branch: false
+          title: 'Add package ${{ needs.authorize.outputs.pkgbase }}'
+          commit-message: 'feat: add package ${{ needs.authorize.outputs.pkgbase }}'
+          body: |
+            Automated package candidate from issue #${{ github.event.issue.number }}.
+
+            Review the PKGBUILD, source URLs, checksums, dependencies, and installed files. The intake job did not execute the recipe. It will only build in the existing secretless package build workflow after this PR is merged.
+      - name: Report candidate status
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" \
+            --body "Package intake job finished with status: $JOB_STATUS. Check this workflow run and the linked pull request for details."

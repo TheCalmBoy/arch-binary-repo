@@ -1,4 +1,4 @@
-pkgbase = "flectar-mail"
+pkgbase = "flectar-mail-bin"
 source = "custom"
 acquisition = "upstream-binary"
 github_repo = "flectar/mail"

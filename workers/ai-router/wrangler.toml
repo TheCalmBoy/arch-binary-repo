@@ -1,0 +1,19 @@
+name = "arch-package-ai-router"
+main = "src/index.js"
+compatibility_date = "2026-12-13"
+workers_dev = true
+
+[[durable_objects.bindings]]
+name = "ROUTER_STATE"
+class_name = "RouterState"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RouterState"]
+
+[vars]
+DAILY_NEURON_CAP = "10000"
+MAX_COMPLETION_TOKENS = "6000"
+
+[observability]
+enabled = true

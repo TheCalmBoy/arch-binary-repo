@@ -24,12 +24,17 @@ python "$GITHUB_WORKSPACE/scripts/restore-previous.py" "$REPO_BASE_URL" "$repo_n
 
 declare -A updated_bases=()
 declare -A new_packages=()
+declare -A replaced_packages=()
 for package in "${packages[@]}"; do
   info=$(bsdtar -xOf "$package" .PKGINFO)
   pkgbase=$(awk -F ' = ' '$1 == "pkgbase" {print $2; exit}' <<< "$info")
   pkgname=$(awk -F ' = ' '$1 == "pkgname" {print $2; exit}' <<< "$info")
   updated_bases["$pkgbase"]=1
   new_packages["$pkgbase:$pkgname"]=1
+  while IFS= read -r replacement; do
+    replacement_name=${replacement%%[<=>]*}
+    [[ "$replacement_name" =~ ^[A-Za-z0-9@._+-]+$ ]] && replaced_packages["$replacement_name"]=1
+  done < <(awk -F ' = ' '$1 == "replaces" {print $2}' <<< "$info")
 done
 
 stale_names=()
@@ -39,7 +44,8 @@ for existing in "$repo_dir"/*.pkg.tar.zst; do
   info=$(bsdtar -xOf "$existing" .PKGINFO)
   old_base=$(awk -F ' = ' '$1 == "pkgbase" {print $2; exit}' <<< "$info")
   old_name=$(awk -F ' = ' '$1 == "pkgname" {print $2; exit}' <<< "$info")
-  if [[ -n "${updated_bases[$old_base]+x}" && -z "${new_packages[$old_base:$old_name]+x}" ]]; then
+  if { [[ -n "${updated_bases[$old_base]+x}" && -z "${new_packages[$old_base:$old_name]+x}" ]] ||
+       [[ -n "${replaced_packages[$old_name]+x}" ]]; }; then
     stale_names+=("$old_name")
     stale_files+=("$existing")
   fi

@@ -1,0 +1,30 @@
+name: Daily package maintenance
+
+on:
+  repository_dispatch:
+    types: [daily-maintenance]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: arch-binary-daily-maintenance
+  cancel-in-progress: false
+
+jobs:
+  update-aur:
+    uses: ./.github/workflows/update-aur.yml
+    permissions:
+      contents: write
+      pull-requests: write
+
+  check-upstream-releases:
+    needs: update-aur
+    uses: ./.github/workflows/check-upstream-releases.yml
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write

@@ -19,6 +19,8 @@ def main():
     if len(sys.argv) != 2 or not NAME.fullmatch(sys.argv[1]):
         raise SystemExit("usage: scripts/add-aur-package.py AUR-package-name")
     requested = sys.argv[1]
+    if not requested.endswith("-bin"):
+        raise SystemExit("only AUR package bases ending in -bin are accepted")
     query = urllib.parse.urlencode({"v": "5", "type": "info", "arg[]": requested})
     request = urllib.request.Request(
         f"https://aur.archlinux.org/rpc/?{query}", headers={"User-Agent": "personal-arch-repo/1"}
@@ -29,7 +31,7 @@ def main():
     if not match:
         raise SystemExit(f"AUR package not found: {requested}")
     pkgbase = match["PackageBase"]
-    if not NAME.fullmatch(pkgbase):
+    if not NAME.fullmatch(pkgbase) or not pkgbase.endswith("-bin"):
         raise SystemExit("AUR returned an invalid package base")
     destination = ROOT / "packages" / pkgbase
     if destination.exists():

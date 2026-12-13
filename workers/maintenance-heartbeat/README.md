@@ -1,0 +1,24 @@
+# Arch package maintenance heartbeat
+
+This Worker sends one UTC-daily `repository_dispatch` event (`daily-maintenance`) to GitHub Actions. It follows the heartbeat layout used by [proxy-collector](https://github.com/TheCalmBoy/proxy-collector), so routine maintenance does not depend on GitHub's best-effort `schedule:` trigger.
+
+## Configure and deploy
+
+Set these Worker variables/secrets in Cloudflare:
+
+- `GITHUB_OWNER` — `TheCalmBoy`
+- `GITHUB_REPO` — `arch-binary-repo`
+- `GITHUB_DISPATCH_TOKEN` — fine-grained GitHub token or GitHub App installation token with Contents: write on this repository only. It is used only to send repository dispatches.
+
+The owner and repository values are prefilled in `wrangler.toml`; change them if this repository is moved.
+
+Deploy with a narrowly scoped Cloudflare API token in `CLOUDFLARE_API_TOKEN`:
+
+```sh
+wrangler secret put GITHUB_DISPATCH_TOKEN
+wrangler deploy
+```
+
+Then check `GET /health` and wait for the next 03:23 UTC cron run, or run **Daily package maintenance** manually in GitHub Actions. The event triggers one orchestrator workflow, which runs the AUR check and upstream release check in order. The Worker logs the date, event type, response status, and retry count only; it never logs the GitHub token.
+
+The cron retries transient HTTP 429/5xx/network errors up to three times. Since a network timeout can occur after GitHub accepted a dispatch, both maintenance workflows use separate concurrency groups and their update operations are idempotent.

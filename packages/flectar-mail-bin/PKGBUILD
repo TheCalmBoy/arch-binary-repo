@@ -1,9 +1,12 @@
-pkgname=flectar-mail
+pkgname=flectar-mail-bin
 pkgver=0.1.0.beta.1
 pkgrel=1
 pkgdesc='Native Slint mail client'
 arch=('x86_64')
 options=('!debug')
+provides=("flectar-mail=$pkgver")
+conflicts=('flectar-mail')
+replaces=('flectar-mail')
 url='https://flectar.com/mail/'
 license=('AGPL-3.0-only')
 depends=(

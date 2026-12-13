@@ -1,0 +1,55 @@
+name: Add a package
+description: Request a new package build for the binary repository
+title: "Add package: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Requests are processed immediately. Only repository collaborators with write access can start automation. New recipes are opened as review PRs and are never published before merge.
+  - type: input
+    id: pkgbase
+    attributes:
+      label: Package name
+      description: Choose the name before the suffix; every package in this repository uses the -bin suffix.
+      placeholder: example-bin
+    validations:
+      required: true
+  - type: dropdown
+    id: source_type
+    attributes:
+      label: Source type
+      options:
+        - AUR package
+        - GitHub release asset
+    validations:
+      required: true
+  - type: input
+    id: aur_name
+    attributes:
+      label: AUR package name
+      description: Required for AUR package requests.
+      placeholder: example-bin
+  - type: input
+    id: github_repo
+    attributes:
+      label: GitHub repository
+      description: Required for GitHub release requests; use owner/repository.
+      placeholder: owner/project
+  - type: input
+    id: release_asset
+    attributes:
+      label: Exact release asset filename
+      description: Required for GitHub release requests. Must match an asset attached to the latest eligible release.
+      placeholder: project-linux-x86_64.tar.gz
+  - type: textarea
+    id: purpose
+    attributes:
+      label: What should the package install?
+      description: Describe the upstream program and expected installed command or files.
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Extra packaging notes
+      description: Optional context. Do not include secrets.
