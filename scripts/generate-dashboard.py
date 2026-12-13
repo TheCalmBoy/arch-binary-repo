@@ -56,9 +56,7 @@ def main():
         if descriptor.is_file():
             package_data = tomllib.loads(descriptor.read_text(encoding="utf-8"))
             source = package_data.get("source", "custom")
-            default_acquisition = "aur-binary" if pkgbase.endswith("-bin") else "aur-source"
-            if source != "aur":
-                default_acquisition = "custom"
+            default_acquisition = "aur-recipe" if source == "aur" else "custom"
             acquisition = package_data.get("acquisition", default_acquisition)
             digest = hashlib.sha256()
             for path in sorted(folder.rglob("*")):
@@ -81,8 +79,9 @@ def main():
             "arch": info.get("arch", "unknown"),
             "method": {
                 "upstream-binary": "Upstream binary",
-                "aur-binary": "AUR binary",
-                "aur-source": "AUR source",
+                "aur-recipe": "AUR recipe",
+                "aur-binary": "AUR recipe",
+                "aur-source": "AUR recipe",
                 "github-source": "GitHub source",
                 "custom": "Maintained PKGBUILD",
             }[acquisition],

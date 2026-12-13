@@ -6,7 +6,7 @@ This Worker is an optional, bounded repair helper. Deterministic version checks,
 
 - `GET /health` — public liveness response; returns no account details.
 - `GET /v1/status` — requires `Authorization: Bearer <AI_ROUTER_AUTH>`. Queries each configured account's current UTC-day Workers AI usage and returns used/remaining Neurons, freshness time, and whether analytics is pending.
-- `POST /v1/repair` — requires the same authorization. Accepts one bounded package-repair request and returns validated package-file replacements or a stable error. It cannot run commands or write to GitHub.
+- `POST /v1/repair` — requires the same authorization. Accepts one bounded package-repair or package-review request and returns validated package-file replacements or a stable error. It cannot run commands or write to GitHub.
 
 The request body schema is:
 
@@ -24,7 +24,9 @@ The request body schema is:
 }
 ```
 
-Supported `reason` values are `package_intake`, `build_repair`, and `upstream_change`. The body is limited to 96 KiB; package files and evidence have stricter per-field caps. The response is JSON with `status`, `summary`, `account_alias`, and `changes` containing complete file contents. The caller must validate paths again before applying the response.
+Supported `reason` values are `package_intake`, `build_repair`, `upstream_change`, and `package_review`. The body is limited to 96 KiB; package files and evidence have stricter per-field caps. Repair responses contain `status`, `summary`, `account_alias`, and `changes` with complete file contents. A `package_review` response also contains up to 12 evidence-based `findings` (`severity`, `path`, `line`, `issue`, `recommendation`, and `confidence`); it may return no findings and no changes. Review changes are limited to supplied, existing package files, and the caller validates them again before application.
+
+For `package_review`, the model checks the PKGBUILD, `.SRCINFO`, package metadata, and supplied packaging support files only. It does not scan the application's source code or certify that a package is secure. Findings are suggestions for the human reviewer; the model has no approval, commit, or publish authority.
 
 ## Account and usage configuration
 

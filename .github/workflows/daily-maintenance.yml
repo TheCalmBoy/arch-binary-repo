@@ -17,6 +17,7 @@ concurrency:
 jobs:
   update-aur:
     uses: ./.github/workflows/update-aur.yml
+    secrets: inherit
     permissions:
       contents: write
       pull-requests: write

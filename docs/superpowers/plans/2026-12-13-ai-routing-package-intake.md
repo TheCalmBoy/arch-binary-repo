@@ -15,7 +15,7 @@
 - Keep the package build runner unprivileged and free of Cloudflare credentials, repository write credentials, and the repository signing key.
 - Store Cloudflare account tokens as numbered Worker secrets, with count and order driven by an ordered `CF_ACCOUNT_IDS` JSON secret of up to 100 unique IDs; require Workers AI access and Account Analytics Read.
 - Query account analytics in batches of five, with at most 100 configured accounts.
-- Require every package base and published package name to end in `-bin`; preserve a pacman migration path for the existing Flectar package rename.
+- Require every package base and published package name to end in `-bin` as this repository's output-package naming convention; recipes may build from source. Preserve a pacman migration path for the existing Flectar package rename.
 - Query each account's current UTC-day Neuron total and derive remaining allowance from that account's configured cap; never infer that an analytics error means zero usage.
 - Use Durable Object reservations while inference is in flight; mark an account `analytics-pending` after a call and do not select it again until analytics advances.
 - Treat issue bodies and upstream content as untrusted; allow AI patches only under `packages/<pkgbase>/` with bounded input/output and at most one correction attempt.
@@ -33,19 +33,20 @@
 
 ## File map
 
-- `workers/ai-router/worker.js` — authenticated repair endpoint, analytics queries, Workers AI calls, response normalization, and provider error classification.
+- `workers/ai-router/src/index.js` — authenticated repair/review endpoint, analytics queries, Workers AI calls, response normalization, and provider error classification.
 - `workers/ai-router/wrangler.toml` — Worker entrypoint, SQLite Durable Object binding, migration, and limits.
 - `workers/ai-router/README.md` — required Worker secrets, deploy steps, GraphQL permission/query notes, and operational behavior.
 - `workers/maintenance-heartbeat/worker.js` — daily cron that dispatches the maintenance event to the configured GitHub repository.
 - `workers/maintenance-heartbeat/wrangler.toml` — heartbeat Worker and cron configuration.
 - `workers/maintenance-heartbeat/README.md` — GitHub repository/token setup and dispatch troubleshooting.
 - `.github/ISSUE_TEMPLATE/add-package.yml` — structured package request form.
-- `.github/workflows/add-package.yml` — permission-checked, immediate issue intake and review-PR creation.
+- `.github/workflows/package-intake.yml` — permission-checked, immediate issue intake and review-PR creation.
 - `.github/workflows/update-aur.yml` — AUR/manual maintenance triggers and safe handling of recipe snapshot changes.
 - `.github/workflows/check-upstream-releases.yml` — daily maintenance dispatch support and exact deterministic update behavior.
 - `scripts/package-intake.py` — validate request fields, gather bounded upstream evidence, choose existing official/AUR recipe references, and prepare a package candidate.
-- `scripts/catalog.py`, `scripts/add-aur-package.py`, and `scripts/validate-package.py` — enforce the binary package naming rule across intake, catalog, and built artifacts.
+- `scripts/catalog.py`, `scripts/add-aur-package.py`, `scripts/generate-dashboard.py`, and `scripts/validate-package.py` — enforce output naming and report recipe acquisition without inferring build method from `-bin`.
 - `scripts/validate-ai-patch.py` — enforce router response shape, package path allowlist, and patch size before application.
+- `scripts/request-ai-package-review.py` — send bounded AUR recipe files to the router, apply locally validated suggestions, and produce a PR-ready findings report.
 - `scripts/check-upstream-releases.py` — keep exact version, tag, asset, checksum, and metadata updates limited to configured fields.
 - `scripts/publish-repository.sh` or a focused helper — add post-upload signature/database verification and recovery handling without changing package-signing boundaries.
 - `README.md` — issue-form onboarding, direct-commit versus PR behavior, router/heartbeat setup, and failure recovery.
@@ -66,7 +67,7 @@
 - [ ] Query each configured account's UTC-day Workers AI Neuron total in sequential batches of five using its token and account ID; require fresh known usage before inference and calculate remaining allowance from a per-account 10,000-Neuron default cap.
 - [ ] Select an account with a fresh balance; keep a repair run pinned when possible; distinguish quota `3036`, temporary capacity `3040`, authentication failures, and ambiguous network timeouts.
 - [ ] After a completed or ambiguous call, retain a reservation/pending marker until a later analytics read shows the account total advanced. If all accounts are pending, limited, or unknown, return a deferrable result instead of guessing.
-- [ ] Send fixed system instructions and tool schema first, selected package evidence second, use a stable session-affinity identifier, enforce output-token limits, and return a structured patch only.
+- [ ] Send fixed system instructions and tool schema first, selected package evidence second, use a stable session-affinity identifier, enforce output-token limits, and return a structured repair patch or recipe-review findings with optional edits.
 - [ ] Run `npx wrangler deploy --dry-run` from `workers/ai-router`; inspect the generated bundle and bindings.
 
 ### Task 2: Add reliable scheduled maintenance dispatch
@@ -93,6 +94,7 @@
 - [ ] Restrict fetches to HTTPS; reject localhost, private/reserved IPs, and redirects to those ranges; enforce response-size and timeout limits to prevent an issue URL from turning the runner into an SSRF/download sink.
 - [ ] Call the router only when deterministic recipe inputs are insufficient; validate response schema, path allowlist, and patch size before applying it.
 - [ ] Require the issue-selected package base to end in `-bin`; for AUR intake, also require it to match the selected AUR package base.
+- [ ] For AUR intake, send bounded recipe and existing support files to the `package_review` reason; include findings and review status in the PR body, and report router failures as deferred without blocking deterministic import.
 - [ ] Run existing source, `.SRCINFO`, package build, archive-path, metadata, and signature-independent checks in secretless jobs; open a review PR for a new recipe or AI structural change.
 - [ ] Update the issue with queued/running/review-needed/failed status and exact retry guidance; verify trigger and permission logic by inspecting workflow expressions and job permissions.
 
@@ -102,7 +104,7 @@
 
 - [ ] Keep release asset names, release tags, exact checksum-manifest entries, and configured `.SRCINFO` fields as deterministic gates.
 - [ ] Add a protected direct-commit route only for version/tag/source/checksum metadata changes; run recipe validation and a secretless package build before committing.
-- [ ] Keep AUR recipe snapshot changes and any AI-authored PKGBUILD behavior change in review PRs.
+- [ ] Keep AUR recipe snapshot changes and any AI-authored PKGBUILD behavior change in review PRs; run the bounded AI recipe review on changed AUR snapshots and include the report in the PR body.
 - [ ] Dispatch the existing build/publish workflow after an automated direct commit using an explicitly scoped Actions permission/event so the new commit is built and published.
 - [ ] Verify that upstream API/network failures stop before committing and report the package requiring attention.
 
@@ -144,4 +146,4 @@
 - **Spec coverage:** Intake, scheduled trigger, five-account analytics routing, reservations/pending behavior, bounded patches, deterministic direct updates, human review boundary, secret isolation, publishing recovery, and deployment setup each map to a task above.
 - **No tests:** No test files will be added or test commands run under the current instruction. Verification is limited to Wrangler dry runs, static workflow inspection, diff review, and deployment checks.
 - **Failure focus:** Analytics staleness, concurrency/idempotency, quota versus capacity, untrusted issue input, invalid AI patches, and partial release publication each have an owning task and a named manual verification.
-- **Scope:** This plan retains the existing build/publish architecture and changes only the triggers, intake path, router, and explicit recovery/hardening points.
+- **Scope:** This plan retains the existing build/publish architecture and changes only the triggers, intake path, router, and explicit recovery/hardening points. The `-bin` suffix names the binary output package; source builds remain allowed.
