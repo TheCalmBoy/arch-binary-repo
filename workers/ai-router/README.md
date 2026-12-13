@@ -41,6 +41,8 @@ Analytics is the usage source. The router queries the current UTC day and calcul
 
 After a successful or ambiguous inference, the Durable Object marks that account `analytics-pending`. It will not be selected again until a later analytics response shows usage has advanced. This avoids substituting a locally estimated usage number when Cloudflare's analytics is late. If all balances are unknown, pending, or exhausted, the router returns an error and the calling package task can be retried later.
 
+Repair requests have a 105-second internal deadline, below the GitHub intake caller's 120-second HTTP timeout. Analytics scanning is capped at 25 seconds, each model attempt at 45 seconds, and a 10-second reserve is kept for recording the result and returning a response. Fallback calls share the same deadline; a timeout returns a retryable error instead of leaving the intake caller waiting until its own timeout.
+
 The analytics query uses the Workers AI `aiInferenceAdaptiveGroups` dataset and `sum.totalNeurons`. Validate that query against each account during setup. If the schema, permission, or query fails, the router treats that account as unknown; it never treats a failed analytics query as zero usage.
 
 ## Secrets and deployment

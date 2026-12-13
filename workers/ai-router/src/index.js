@@ -1,4 +1,10 @@
 import { RouterState } from "./state.js";
+import {
+  ANALYTICS_SCAN_MAX_MS,
+  REQUEST_DEADLINE_MS,
+  analyticsBatchBudgetMs,
+  modelAttemptTimeoutMs,
+} from "./request-deadline.mjs";
 
 const MODEL_ID = "@cf/zai-org/glm-4.7-flash";
 const DAILY_CAP = 10_000;
@@ -44,6 +50,7 @@ export default {
     const problem = validateInput(input);
     if (problem) return json({ error: problem }, 400);
 
+    const deadlineAt = Date.now() + REQUEST_DEADLINE_MS;
     const state = env.ROUTER_STATE.get(env.ROUTER_STATE.idFromName("global"));
     const start = await statePost(state, "/start", { request_id: input.request_id });
     if (start.disposition === "replay") return json(start.response);
@@ -55,16 +62,17 @@ export default {
       await statePost(state, "/finish", { request_id: input.request_id, response });
       return json(response, 503);
     }
-    const accountResults = await mapInBatches(configured.accounts, ANALYTICS_BATCH_SIZE, async (account) => {
+    const analyticsDeadlineAt = Math.min(deadlineAt - 60_000, Date.now() + ANALYTICS_SCAN_MAX_MS);
+    const accountResults = await mapInBatches(configured.accounts, ANALYTICS_BATCH_SIZE, async (account, timeoutMs) => {
       if (!account.id || !account.token) return { account, state: "not_configured" };
       try {
-        const usage = await readDailyUsage(account);
+        const usage = await readDailyUsage(account, timeoutMs);
         const snapshot = await statePost(state, "/snapshot", { alias: account.alias, total_neurons: usage.total, utc_day: usage.date });
         return { account, total: usage.total, state: "ready", snapshot: snapshot.account };
       } catch (error) {
         return { account, state: error.kind || "analytics_unavailable" };
       }
-    });
+    }, analyticsDeadlineAt);
 
     const ready = accountResults.filter((item) => item.state === "ready")
       .sort((a, b) => a.account.index - b.account.index);
@@ -80,7 +88,9 @@ export default {
     }
 
     const failures = [];
-    for (const candidate of ready) {
+    let requestDeadlineReached = false;
+    for (let index = 0; index < ready.length; index++) {
+      const candidate = ready[index];
       const dailyCap = accountDailyCap(env, candidate.account);
       if (candidate.total >= dailyCap) {
         failures.push({ account: candidate.account.alias, error: "quota_exhausted" });
@@ -99,8 +109,14 @@ export default {
 
       let retriedCapacity = false;
       while (true) {
+        const timeoutMs = modelAttemptTimeoutMs(deadlineAt);
+        if (timeoutMs <= 0) {
+          failures.push({ account: candidate.account.alias, error: "request_deadline" });
+          requestDeadlineReached = true;
+          break;
+        }
         try {
-          const output = await callModel(candidate.account, input, env);
+          const output = await callModel(candidate.account, input, env, timeoutMs);
           let response;
           try {
             response = validateOutput(output, input, candidate.account.alias);
@@ -140,11 +156,15 @@ export default {
           break;
         }
       }
+      if (requestDeadlineReached) break;
     }
 
     const response = {
       error: "all_accounts_unavailable",
-      retryable: failures.some((item) => ["analytics_pending", "analytics_stale", "account_busy", "capacity"].includes(item.error)),
+      retryable: failures.some((item) => [
+        "analytics_pending", "analytics_stale", "account_busy", "capacity",
+        "network_uncertain", "server_error", "request_deadline",
+      ].includes(item.error)),
       accounts: failures,
     };
     await statePost(state, "/finish", { request_id: input.request_id, response });
@@ -190,16 +210,18 @@ function accounts(env) {
   };
 }
 
-async function mapInBatches(items, batchSize, callback) {
+async function mapInBatches(items, batchSize, callback, deadlineAt = Date.now() + ANALYTICS_SCAN_MAX_MS) {
   const results = [];
   for (let offset = 0; offset < items.length; offset += batchSize) {
     const batch = items.slice(offset, offset + batchSize);
-    results.push(...await Promise.all(batch.map(callback)));
+    const remainingBatches = Math.ceil((items.length - offset) / batchSize);
+    const timeoutMs = analyticsBatchBudgetMs(deadlineAt, remainingBatches);
+    results.push(...await Promise.all(batch.map((item) => callback(item, timeoutMs))));
   }
   return results;
 }
 
-async function readDailyUsage(account) {
+async function readDailyUsage(account, timeoutMs = 12_000) {
   if (!/^[a-f0-9]{32}$/i.test(account.id)) throw kindError("invalid_account_id");
   const date = new Date().toISOString().slice(0, 10);
   const query = `query { viewer { accounts(filter: { accountTag: "${account.id}" }) {
@@ -214,7 +236,7 @@ async function readDailyUsage(account) {
       "content-type": "application/json",
     },
     body: JSON.stringify({ query }),
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(Math.max(1, Math.min(12_000, timeoutMs))),
   }).catch(() => { throw kindError("analytics_unavailable"); });
   if (!response.ok) throw kindError("analytics_unavailable");
   const body = await response.json().catch(() => null);
@@ -226,7 +248,7 @@ async function readDailyUsage(account) {
   return { total, date };
 }
 
-async function callModel(account, input, env) {
+async function callModel(account, input, env, timeoutMs) {
   const evidence = {
     package_files: input.files,
     upstream_evidence: input.upstream_evidence,
@@ -253,7 +275,7 @@ async function callModel(account, input, env) {
         response_format: { type: "json_object" },
         stream: false,
       }),
-      signal: AbortSignal.timeout(90_000),
+      signal: AbortSignal.timeout(timeoutMs),
     },
   ).catch(() => { throw kindError("network_uncertain"); });
 
@@ -406,11 +428,11 @@ async function accountStatus(env) {
   const configured = accounts(env);
   if (configured.error) return json({ error: configured.error }, 503);
   const state = env.ROUTER_STATE.get(env.ROUTER_STATE.idFromName("global"));
-  const results = await mapInBatches(configured.accounts, ANALYTICS_BATCH_SIZE, async (account) => {
+  const results = await mapInBatches(configured.accounts, ANALYTICS_BATCH_SIZE, async (account, timeoutMs) => {
     const cap = accountDailyCap(env, account);
     if (!account.id || !account.token) return { account: account.alias, status: "not_configured" };
     try {
-      const usage = await readDailyUsage(account);
+      const usage = await readDailyUsage(account, timeoutMs);
       const snapshot = await statePost(state, "/snapshot", { alias: account.alias, total_neurons: usage.total, utc_day: usage.date });
       const row = snapshot.account;
       return {
@@ -428,7 +450,7 @@ async function accountStatus(env) {
     } catch (error) {
       return { account: account.alias, status: error.kind || "analytics_unavailable" };
     }
-  });
+  }, Date.now() + ANALYTICS_SCAN_MAX_MS);
   return json({ model: MODEL_ID, account_count: configured.accounts.length, default_daily_cap_neurons: positiveNumber(env.DAILY_NEURON_CAP, DAILY_CAP), accounts: results });
 }
 
