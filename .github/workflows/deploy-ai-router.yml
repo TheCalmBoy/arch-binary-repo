@@ -6,6 +6,10 @@ on:
     paths:
       - 'workers/ai-router/**'
       - '.github/workflows/deploy-ai-router.yml'
+  pull_request:
+    paths:
+      - 'workers/ai-router/**'
+      - '.github/workflows/deploy-ai-router.yml'
   workflow_dispatch:
 
 permissions:
@@ -16,7 +20,23 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check Worker JavaScript syntax
+        run: |
+          node --check workers/ai-router/src/index.js
+          node --check workers/ai-router/src/state.js
+          node --check workers/ai-router/src/request-deadline.mjs
+      - name: Run AI router tests
+        run: node --test workers/ai-router/test/*.test.mjs
+
   deploy:
+    needs: verify
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
