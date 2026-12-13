@@ -76,6 +76,13 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           REPORT_PATH: ${{ runner.temp }}/ai-review.md
         run: python3 scripts/request-ai-package-review.py "$PKGBASE" "$REPORT_PATH"
+      - name: Prepare Arch archive inspector
+        if: needs.authorize.outputs.source_type == 'github'
+        run: |
+          if ! command -v bsdtar >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends libarchive-tools
+          fi
       - name: Prepare GitHub release candidate and evidence
         if: needs.authorize.outputs.source_type == 'github'
         env:
