@@ -1,0 +1,20 @@
+pkgname='pulse-download-manager-bin'
+pkgver='1.0.68'
+pkgrel=1
+pkgdesc='Pulse is a cross-platform download manager for direct links, YouTube videos, torrents and FTP transfers.'
+arch=('x86_64')
+url='https://github.com/TheGreatAzizi/Pulse-Download-Manager'
+license=('GPL-3.0-or-later')
+depends=('gtk3' 'libnotify' 'nss' 'libxss' 'libxtst' 'xdg-utils' 'at-spi2-core' 'util-linux' 'libsecret')
+optdepends=('libappindicator-gtk3: recommended by upstream')
+source=('pulse-download-manager-bin.deb::https://github.com/TheGreatAzizi/Pulse-Download-Manager/releases/download/v1.0.68/Pulse-1.0.68-amd64.deb')
+sha256sums=('a23df60f19f11074b6c76d4f0e2f48af3937191e4bc87cd313d86a62c3d165f1')
+noextract=('pulse-download-manager-bin.deb')
+options=('!strip' '!debug')
+
+package() {
+  local member
+  for member in $(ar t "$srcdir/pulse-download-manager-bin.deb" | grep '^data\.tar'); do
+    ar p "$srcdir/pulse-download-manager-bin.deb" "$member" | bsdtar -xpf - -C "$pkgdir"
+  done
+}

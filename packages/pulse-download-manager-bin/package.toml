@@ -1,0 +1,3 @@
+pkgbase = "pulse-download-manager-bin"
+source = "custom"
+acquisition = "upstream-binary"
