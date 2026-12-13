@@ -26,4 +26,5 @@ jobs:
     uses: ./.github/workflows/check-upstream-releases.yml
     permissions:
       contents: write
+      pull-requests: write
       actions: write
