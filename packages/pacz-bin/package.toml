@@ -1,0 +1,8 @@
+pkgbase = "pacz-bin"
+source = "custom"
+acquisition = "upstream-binary"
+github_repo = "TheCalmBoy/pacz"
+release_version_format = "v-strip"
+release_asset = "pacz-{pkgver}-1-x86_64.pkg.tar.zst"
+checksum_asset = "SHA256SUMS"
+srcinfo_source = "pacz-{pkgver}-1-x86_64.pkg.tar.zst::https://github.com/TheCalmBoy/pacz/releases/download/{tag}/pacz-0.3.1-1-x86_64.pkg.tar.zst"

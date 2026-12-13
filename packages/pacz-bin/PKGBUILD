@@ -1,0 +1,13 @@
+pkgname='pacz-bin'
+pkgver='0.3.1'
+pkgrel=1
+pkgdesc='Candidate package for pacz-bin'
+arch=('x86_64')
+url='https://github.com/TheCalmBoy/pacz'
+license=('custom')
+source=('pacz-0.3.1-1-x86_64.pkg.tar.zst::https://github.com/TheCalmBoy/pacz/releases/download/v0.3.1/pacz-0.3.1-1-x86_64.pkg.tar.zst')
+sha256sums=('7702aff0564dff6547cff3b82b02eecca548ea001740c07d75d318004008560b')
+
+package() {
+  bsdtar -xf "$srcdir/pacz-0.3.1-1-x86_64.pkg.tar.zst" -C "$pkgdir"
+}
