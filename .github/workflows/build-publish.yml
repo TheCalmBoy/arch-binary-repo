@@ -1,0 +1,129 @@
+name: Build and publish Arch repository
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packages/**'
+      - 'scripts/**'
+      - '.github/workflows/build-publish.yml'
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Rebuild every configured package
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  catalog:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.catalog.outputs.matrix }}
+      has_packages: ${{ steps.catalog.outputs.has_packages }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: catalog
+        run: |
+          matrix="$(python3 scripts/catalog.py matrix)"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "has_packages=$(python3 -c 'import json,sys; print(str(bool(json.load(sys.stdin)["include"])).lower())' <<< "$matrix")" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: catalog
+    if: needs.catalog.outputs.has_packages == 'true'
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.catalog.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check whether this recipe needs a build
+        id: decision
+        env:
+          REPO_BASE_URL: ${{ vars.REPO_BASE_URL || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
+          FORCE_BUILD: ${{ inputs.force || false }}
+        run: |
+          set +e
+          python scripts/should-build.py '${{ matrix.pkgbase }}' "$REPO_BASE_URL" "$FORCE_BUILD"
+          result=$?
+          set -e
+          if [ "$result" -eq 1 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$result" -ne 0 ]; then exit "$result"; fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+      - name: Record unchanged package
+        if: steps.decision.outputs.skip == 'true'
+        run: mkdir -p artifacts/skipped && touch "artifacts/skipped/${{ matrix.pkgbase }}.txt"
+      - name: Build and validate package
+        if: steps.decision.outputs.skip != 'true'
+        run: |
+          mkdir -p build-logs
+          set -o pipefail
+          bash scripts/build-package.sh '${{ matrix.pkgbase }}' 2>&1 | tee "build-logs/${{ matrix.pkgbase }}.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: package-${{ matrix.pkgbase }}
+          path: |
+            artifacts/**
+            build-logs/${{ matrix.pkgbase }}.log
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    needs: [catalog, build]
+    if: >-
+      always() && github.ref == 'refs/heads/main' &&
+      needs.catalog.outputs.has_packages == 'true' && needs.build.result != 'cancelled'
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    outputs:
+      published: ${{ steps.publish.outputs.published }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare publisher tools
+        run: pacman -Syu --noconfirm --needed gnupg python
+      - uses: actions/download-artifact@v4
+        with:
+          path: incoming
+          pattern: package-*
+          merge-multiple: true
+      - name: Sign, validate, and assemble repository
+        id: publish
+        env:
+          REPO_GPG_PRIVATE_KEY: ${{ secrets.REPO_GPG_PRIVATE_KEY }}
+          REPO_GPG_KEY_ID: ${{ vars.REPO_GPG_KEY_ID }}
+          REPO_BASE_URL: ${{ vars.REPO_BASE_URL || format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) }}
+          REPO_NAME: ${{ vars.REPO_NAME || 'myrepo' }}
+        run: bash scripts/publish-repository.sh
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.publish.outputs.published == 'true'
+        with:
+          path: site
+
+  deploy:
+    needs: publish
+    if: always() && needs.publish.result == 'success' && needs.publish.outputs.published == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+      contents: read
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

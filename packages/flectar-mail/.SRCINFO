@@ -1,0 +1,26 @@
+pkgbase = flectar-mail
+	pkgdesc = Native Slint mail client
+	pkgver = 0.1.0.beta.1
+	pkgrel = 1
+	url = https://flectar.com/mail/
+	arch = x86_64
+	license = AGPL-3.0-only
+	depends = glibc
+	depends = dbus
+	depends = gcc-libs
+	depends = fontconfig
+	depends = wayland
+	depends = libx11
+	depends = libxkbcommon
+	depends = libxkbcommon-x11
+	depends = hicolor-icon-theme
+	depends = xdg-utils
+	makedepends = binutils
+	makedepends = libarchive
+	optdepends = xdg-desktop-portal: desktop portals for file dialogs and desktop integration
+	optdepends = gnome-keyring: Secret Service keyring for storing account credentials
+	optdepends = keepassxc: alternative Secret Service provider for storing account credentials
+	source = flectar-mail_0.1.0.beta.1_amd64.deb::https://github.com/flectar/mail/releases/download/v0.1.0-beta.1/flectar-mail_0.1.0.beta.1_amd64.deb
+	sha256sums = 6ccd3a2b51cd25c6d3f9db9da9f0fcf66ebd85f32e4a645bfb4bc3ca95ebe685
+
+pkgname = flectar-mail

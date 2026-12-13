@@ -1,0 +1,31 @@
+name: Check AUR recipe updates
+
+on:
+  schedule:
+    - cron: '7 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Refresh tracked AUR snapshots without executing recipes
+        run: python3 scripts/catalog.py && python3 scripts/sync-aur.py
+      - name: Open or update recipe review PR
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: automation/aur-recipe-updates
+          delete-branch: true
+          title: 'Update tracked AUR recipes'
+          commit-message: 'chore: update tracked AUR recipes'
+          body: |
+            This PR refreshes tracked AUR snapshots. The update workflow did not source or execute any PKGBUILD.
+
+            Review the PKGBUILD and source changes before merging. The build workflow runs only after changes reach `main` and has no signing or repository-write credentials.

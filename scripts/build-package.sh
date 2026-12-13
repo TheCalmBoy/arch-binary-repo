@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+pkgbase=${1:?usage: build-package.sh PKGBASE}
+[[ "$pkgbase" =~ ^[A-Za-z0-9@._+-]+$ ]] || { echo "invalid pkgbase" >&2; exit 2; }
+source_dir="$GITHUB_WORKSPACE/packages/$pkgbase"
+output_dir="$GITHUB_WORKSPACE/artifacts/$pkgbase"
+[[ -f "$source_dir/PKGBUILD" && -f "$source_dir/.SRCINFO" ]] || { echo "missing reviewed recipe" >&2; exit 2; }
+
+retry() {
+  local attempt=1
+  until "$@"; do
+    if ((attempt >= 3)); then return 1; fi
+    sleep "$((attempt * 2))"
+    attempt=$((attempt + 1))
+  done
+}
+
+retry pacman -Syu --noconfirm --needed base-devel git
+useradd --create-home builder 2>/dev/null || true
+work=$(mktemp -d "/tmp/build-${pkgbase}.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+cp -a "$source_dir/." "$work/"
+chown -R builder:builder "$work"
+
+dependency_list=$(python - "$work/.SRCINFO" <<'PY'
+import re, sys
+fields = {"depends", "makedepends", "checkdepends"}
+valid = re.compile(r"^[A-Za-z0-9@._+-]+$")
+seen = set()
+for line in open(sys.argv[1], encoding="utf-8"):
+    key, sep, value = line.partition("=")
+    name = value.strip()
+    field = key.strip().split("_", 1)[0]
+    arch = key.strip().partition("_")[2]
+    if sep and field in fields and arch in {"", "any", "x86_64"}:
+        name = re.split(r"[<>=]", name, maxsplit=1)[0].strip()
+        if not valid.fullmatch(name):
+            raise SystemExit(f"unsafe dependency name in .SRCINFO: {name!r}")
+        if name and name not in seen:
+            seen.add(name)
+            print(name)
+PY
+)
+mapfile -t dependencies <<< "$dependency_list"
+if [[ -z "$dependency_list" ]]; then dependencies=(); fi
+if ((${#dependencies[@]})); then
+  retry pacman -S --noconfirm --needed "${dependencies[@]}"
+fi
+
+mkdir -p "$output_dir"
+chown -R builder:builder "$output_dir"
+retry runuser -u builder -- bash -c 'cd "$1" && makepkg --cleanbuild --nodeps --noconfirm' _ "$work"
+mapfile -t packages < <(find "$work" -maxdepth 1 -type f -name '*.pkg.tar.zst' -print)
+((${#packages[@]} > 0)) || { echo "makepkg produced no package" >&2; exit 1; }
+for package in "${packages[@]}"; do cp "$package" "$output_dir/"; done
+python "$GITHUB_WORKSPACE/scripts/validate-package.py" "$pkgbase" --check-dependencies "$output_dir"/*.pkg.tar.zst

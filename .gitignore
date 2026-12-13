@@ -1,0 +1,6 @@
+/artifacts/
+/site/
+/incoming/
+/work/
+__pycache__/
+*.py[cod]
