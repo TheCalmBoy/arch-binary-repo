@@ -85,8 +85,21 @@ class DebPackageRecipeTests(unittest.TestCase):
         self.assertIn(f"sha256sums = {CHECKSUM}", srcinfo)
 
     def test_electron_payload_keeps_binaries_intact(self):
-        pkgbuild, _ = self.recipe()
-        self.assertIn("options=('!strip' '!debug')", pkgbuild)
+        pkgbuild, srcinfo = self.recipe()
+        self.assertIn("options=('!strip')", pkgbuild)
+        self.assertIn("options = !strip", srcinfo)
+
+    def test_plain_payload_keeps_normal_stripping(self):
+        plain = summarize_deb_package(CONTROL, "data.tar.xz", [
+            "./opt/tool/", "./opt/tool/tool",
+            "./usr/share/applications/tool.desktop",
+            "./usr/share/icons/hicolor/256x256/apps/tool.png",
+        ])
+        pkgbuild, _ = render_deb_recipe(
+            "tool-bin", "1.0", "owner/tool", "tool-bin.deb",
+            "tool-bin.deb::https://example.invalid/tool.deb", CHECKSUM, plain,
+        )
+        self.assertNotIn("options=", pkgbuild)
 
     def test_carries_evidence_backed_metadata(self):
         pkgbuild, srcinfo = self.recipe()

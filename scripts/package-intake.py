@@ -187,6 +187,8 @@ def summarize_arch_package(pkginfo_text, members, truncated=False):
         "notable_paths_truncated": len(notable) > 150,
         "members_truncated": False,
         "excluded_metadata_members": excluded_metadata,
+        "electron_bundle": (any(path.endswith("resources/app.asar") for path in paths)
+                            or any(Path(path).name == "chrome-sandbox" for path in paths)),
     }
 
 
@@ -350,7 +352,7 @@ def render_deb_recipe(pkgbase, version, repo, source_name, source, checksum, deb
         f"source=({shell_quote(source)})",
         f"sha256sums=({shell_quote(checksum)})",
         f"noextract=({shell_quote(source_name)})",
-        "options=('!strip' '!debug')",
+        "options=('!strip')" if deb_evidence.get("electron_bundle") else "",
     ]
     pkgbuild = "\n".join(line for line in pkgbuild_lines if line)
     pkgbuild += (
@@ -374,8 +376,7 @@ def render_deb_recipe(pkgbase, version, repo, source_name, source, checksum, deb
         f"\tsource = {source}",
         f"\tsha256sums = {checksum}",
         f"\tnoextract = {source_name}",
-        "\toptions = !strip",
-        "\toptions = !debug",
+        *(["\toptions = !strip"] if deb_evidence.get("electron_bundle") else []),
         "",
         f"pkgname = {pkgbase}",
     ]
@@ -425,7 +426,7 @@ def render_arch_package_recipe(pkgbase, version, repo, source_name, source, chec
         f"source=({shell_quote(source)})",
         f"sha256sums=({shell_quote(checksum)})",
         f"noextract=({shell_quote(source_name)})",
-        "options=('!strip' '!debug')",
+        "options=('!strip')" if archive_evidence.get("electron_bundle") else "",
     ]
     excludes = " ".join(f"--exclude={shell_quote(member)}" for member in ARCH_METADATA_MEMBERS)
     pkgbuild = "\n".join(line for line in pkgbuild_lines if line)
@@ -446,8 +447,7 @@ def render_arch_package_recipe(pkgbase, version, repo, source_name, source, chec
         f"\tsource = {source}",
         f"\tsha256sums = {checksum}",
         f"\tnoextract = {source_name}",
-        "\toptions = !strip",
-        "\toptions = !debug",
+        *(["\toptions = !strip"] if archive_evidence.get("electron_bundle") else []),
         "",
         f"pkgname = {pkgbase}",
     ]
@@ -541,7 +541,8 @@ def main():
                    else f"{pkgbase}.deb" if deb_evidence
                    else asset_name)
     source = f"{source_name}::{asset['browser_download_url']}"
-    metadata = [f'pkgbase = {json.dumps(pkgbase)}', 'source = "custom"', 'acquisition = "upstream-binary"']
+    metadata = [f'pkgbase = {json.dumps(pkgbase)}', 'source = "custom"', 'acquisition = "upstream-binary"',
+                'build_method = "upstream_binary"', 'source_origin = "github_release"']
     if checksum_asset:
         asset_pattern = asset_name.replace(tag, "{tag}", 1) if tag in asset_name else asset_name.replace(version, "{pkgver}", 1) if version in asset_name else None
         source_pattern = asset["browser_download_url"].replace(tag, "{tag}", 1) if tag in asset["browser_download_url"] else asset["browser_download_url"].replace(version, "{pkgver}", 1) if version in asset["browser_download_url"] else None
