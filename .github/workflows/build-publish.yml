@@ -200,3 +200,40 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v5
+
+  auto-merge:
+    needs: build
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      needs.build.result == 'success' &&
+      startsWith(github.ref_name, 'package-intake/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Merge when the branch build passed and only recipes changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          number=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number')
+          if [[ -z "$number" ]]; then echo "no open pull request for $BRANCH"; exit 0; fi
+          labels=$(gh pr view "$number" --repo "$REPO" --json labels --jq '[.labels[].name]|join(",")')
+          case ",$labels," in
+            *,no-auto-merge,*) echo "::notice::#$number is held by the no-auto-merge label"; exit 0 ;;
+          esac
+          files=$(gh pr view "$number" --repo "$REPO" --json files --jq '.files[].path')
+          outside=$(printf '%s\n' "$files" | grep -vE '^packages/' || true)
+          if [[ -n "$outside" ]]; then
+            echo "::notice::#$number touches files outside packages/; leaving it for review"
+            printf '%s\n' "$outside"
+            exit 0
+          fi
+          if [[ -z "$files" ]]; then echo "::notice::#$number changes nothing"; exit 0; fi
+          echo "branch build passed for #$number; merging"
+          printf '%s\n' "$files"
+          gh pr merge "$number" --repo "$REPO" --squash --delete-branch
+          gh pr comment "$number" --repo "$REPO" --body "Merged automatically: the branch build passed and the change is confined to \`packages/\`. The publish job on \`main\` builds and signs the package."
