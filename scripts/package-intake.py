@@ -579,6 +579,17 @@ def extract_payload(archive_path, destination, deb_evidence=None):
                    check=True, capture_output=True, timeout=180)
 
 
+def inspect_tar_archive(archive_path):
+    """Describe a generic upstream archive's layout so a recipe can model it."""
+    listing, truncated = bounded_command_output(["bsdtar", "-tf", str(archive_path)], 2 * 1024 * 1024)
+    if truncated:
+        raise ValueError("upstream archive listing exceeded the inspection limit")
+    module = load_script_module("archive_layout", "archive_layout.py")
+    layout = module.classify_layout(listing.splitlines())
+    layout["members_truncated"] = False
+    return layout
+
+
 def inspect_payload_elves(archive_path, asset_size, deb_evidence=None, limit=256 * 1024 * 1024):
     """Inventory payload binaries without unpacking anything the model would trust blindly."""
     if asset_size > limit:
@@ -648,7 +659,7 @@ def main():
     version = tag[1:].replace("-", ".") if version_format == "v-dash-to-dot" else tag[1:] if tag.startswith("v") else tag
     if not NAME.fullmatch(version):
         raise SystemExit("release tag cannot be represented as a safe package version")
-    archive_evidence = deb_evidence = elf_evidence = None
+    archive_evidence = deb_evidence = tar_evidence = elf_evidence = None
     with tempfile.TemporaryDirectory(prefix="package-intake-") as temporary:
         archive_path = Path(temporary) / asset_name
         checksum = hash_asset(asset["browser_download_url"], int(asset["size"]), archive_path)
@@ -664,8 +675,12 @@ def main():
                 raise SystemExit(f"could not safely inspect upstream .deb package: {error}") from error
             if (deb_evidence["control"].get("architecture") or "").lower() not in {"amd64", "x86_64", "all"}:
                 raise SystemExit("upstream .deb is not an x86_64 payload")
-        if (archive_evidence or deb_evidence
-                or re.search(r"\.(?:tar\.(?:gz|xz|zst|bz2)|tgz)$", asset_name)):
+        elif re.search(r"\.(?:tar\.(?:gz|xz|zst|bz2)|tgz)$", asset_name):
+            try:
+                tar_evidence = inspect_tar_archive(archive_path)
+            except (OSError, ValueError, subprocess.SubprocessError, TimeoutError) as error:
+                raise SystemExit(f"could not safely inspect upstream archive: {error}") from error
+        if (archive_evidence or deb_evidence or tar_evidence):
             elf_evidence = inspect_payload_elves(
                 archive_path, int(asset["size"]), deb_evidence=deb_evidence
             )
@@ -687,8 +702,13 @@ def main():
     except (urllib.error.URLError, TimeoutError):
         readme = ""
     destination.mkdir(parents=True, exist_ok=aur_reference)
+    archive_suffix = ""
+    if tar_evidence:
+        archive_suffix = next((suffix for suffix in (".tar.xz", ".tar.gz", ".tar.zst", ".tar.bz2", ".tgz")
+                               if asset_name.endswith(suffix)), ".tar.xz")
     source_name = (f"{pkgbase}.pkg.tar.zst" if archive_evidence
                    else f"{pkgbase}.deb" if deb_evidence
+                   else f"{pkgbase}{archive_suffix}" if tar_evidence
                    else asset_name)
     source = f"{source_name}::{asset['browser_download_url']}"
     metadata = [f'pkgbase = {json.dumps(pkgbase)}', 'source = "custom"', 'acquisition = "upstream-binary"',
@@ -713,6 +733,9 @@ def main():
         elif deb_evidence:
             recipe = render_deb_recipe(pkgbase, version, repo, source_name, source, checksum,
                                        deb_evidence, launcher=launcher)
+        elif tar_evidence:
+            recipe = load_script_module("archive_layout", "archive_layout.py").render_archive_recipe(
+                pkgbase, version, repo, source_name, source, checksum, tar_evidence, elf_evidence)
         else:
             recipe = render_generic_recipe(pkgbase, version, repo, asset_name, source, checksum)
         (destination / "PKGBUILD").write_text(recipe[0], encoding="utf-8")
@@ -743,6 +766,7 @@ def main():
         "elf_evidence": elf_evidence,
         "artifact_ranking": ranking,
         "launcher": launcher,
+        "tar_package_evidence": tar_evidence,
     }
     while len(json.dumps(evidence, ensure_ascii=False)) > 15000:
         for key in ("readme_excerpt", "release_notes", "request_notes", "request_purpose"):
