@@ -1,0 +1,6 @@
+pkgbase = "rasdaemon"
+source = "aur"
+aur_pkgbase = "rasdaemon"
+acquisition = "aur-recipe"
+build_method = "source_build"
+source_origin = "aur"
