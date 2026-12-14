@@ -1,0 +1,54 @@
+name: Merge verified package intake
+
+# A package request should land without a human when the only thing that changed
+# is a package recipe and the branch build proved it. Anything wider than
+# packages/** stays a pull request for review.
+on:
+  workflow_run:
+    workflows: ["Build and publish Arch repository"]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  merge:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      startsWith(github.event.workflow_run.head_branch, 'package-intake/')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: ${{ github.event.workflow_run.head_branch }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Merge when only package recipes changed
+        run: |
+          set -euo pipefail
+          number=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number')
+          if [[ -z "$number" ]]; then
+            echo "no open pull request for $BRANCH"
+            exit 0
+          fi
+          labels=$(gh pr view "$number" --repo "$REPO" --json labels --jq '[.labels[].name]|join(",")')
+          if [[ ",$labels," == *",no-auto-merge,"* ]]; then
+            echo "::notice::pull request #$number is labelled no-auto-merge"
+            exit 0
+          fi
+          files=$(gh pr view "$number" --repo "$REPO" --json files --jq '.files[].path')
+          outside=$(printf '%s\n' "$files" | grep -vE '^packages/' || true)
+          if [[ -n "$outside" ]]; then
+            echo "::notice::pull request #$number touches files outside packages/, leaving it for review"
+            printf '%s\n' "$outside"
+            exit 0
+          fi
+          if [[ -z "$files" ]]; then
+            echo "::notice::pull request #$number changes nothing"
+            exit 0
+          fi
+          echo "branch build passed for #$number; merging"
+          printf '%s\n' "$files"
+          gh pr merge "$number" --repo "$REPO" --squash --delete-branch
+          gh pr comment "$number" --repo "$REPO" --body "Merged automatically: the branch build passed and the change is confined to \`packages/\`. The publish job on \`main\` builds and signs the package. Add the \`no-auto-merge\` label before a build to hold the next one."

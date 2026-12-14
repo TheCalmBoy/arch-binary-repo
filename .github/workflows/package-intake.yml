@@ -297,4 +297,14 @@ jobs:
             comment+=$'\n\n'
             comment+="Branch build check: $(<"$CHECK_URL_PATH")"
           fi
+          if [[ "$JOB_STATUS" == "failure" ]]; then
+            # A failure that no repair matched is a work item, not a silent red X.
+            comment+=$'\n\nThis run hit a failure the pipeline does not know how to repair. Label added so it shows up in `is:issue label:build-failure`.'
+          fi
           gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$comment"
+          if [[ "$JOB_STATUS" == "failure" ]]; then
+            gh label create build-failure --repo "$GITHUB_REPOSITORY" \
+              --description "A package build failed in a way the repair catalogue does not cover" \
+              --color B60205 >/dev/null 2>&1 || true
+            gh issue edit "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --add-label build-failure >/dev/null 2>&1 || true
+          fi
