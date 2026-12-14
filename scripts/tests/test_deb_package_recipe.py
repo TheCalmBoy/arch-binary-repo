@@ -86,8 +86,9 @@ class DebPackageRecipeTests(unittest.TestCase):
 
     def test_electron_payload_keeps_binaries_intact(self):
         pkgbuild, srcinfo = self.recipe()
-        self.assertIn("options=('!strip')", pkgbuild)
+        self.assertIn("options=('!strip' '!debug')", pkgbuild)
         self.assertIn("options = !strip", srcinfo)
+        self.assertIn("options = !debug", srcinfo)
 
     def test_plain_payload_keeps_normal_stripping(self):
         plain = summarize_deb_package(CONTROL, "data.tar.xz", [
@@ -99,7 +100,7 @@ class DebPackageRecipeTests(unittest.TestCase):
             "tool-bin", "1.0", "owner/tool", "tool-bin.deb",
             "tool-bin.deb::https://example.invalid/tool.deb", CHECKSUM, plain,
         )
-        self.assertNotIn("options=", pkgbuild)
+        self.assertIn("options=('!strip' '!debug')", pkgbuild)
 
     def test_carries_evidence_backed_metadata(self):
         pkgbuild, srcinfo = self.recipe()
