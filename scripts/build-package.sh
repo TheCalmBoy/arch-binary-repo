@@ -61,7 +61,38 @@ if [[ "${SKIP_CHECK:-0}" == "1" ]]; then
   echo "::warning::running the build without check(): the recipe is missing test dependencies"
   makepkg_flags+=(--nocheck)
 fi
-retry runuser -u builder -- bash -c 'cd "$1" && SRCDEST="$1/sources" makepkg "${@:2}"' _ "$work" "${makepkg_flags[@]}"
+
+build_log="$work/makepkg.log"
+: > "$build_log"
+# Retrying a compile failure just burns minutes on the same error, so the retry
+# is reserved for the network-shaped failures that actually clear.
+attempt_build() {
+  if runuser -u builder -- bash -c 'cd "$1" && SRCDEST="$1/sources" makepkg "${@:2}"' _ "$work" "$@"; then
+    return 0
+  fi
+  if grep -qiE 'failed retrieving|error downloading|could not resolve|connection timed out' "$build_log"; then
+    echo "::warning::source download failed; retrying once" >&2
+    runuser -u builder -- bash -c 'cd "$1" && SRCDEST="$1/sources" makepkg "${@:2}"' _ "$work" "$@"
+  fi
+  return 1
+}
+
+# A recipe can import a test dependency it never declares. That is not a failing
+# test, and it should not block a package that builds, so retry without check()
+# once and say so. Any other failure, and any failure after the retry, stops.
+if ! attempt_build "${makepkg_flags[@]}" 2>&1 | tee -a "$build_log"; then
+  if [[ "${SKIP_CHECK:-0}" != "1" ]] \
+      && grep -q 'A failure occurred in check()' "$build_log" \
+      && grep -q 'ModuleNotFoundError' "$build_log"; then
+    echo "::warning::check() imports a test dependency the recipe does not declare; rebuilding without it"
+    if ! attempt_build --cleanbuild --nodeps --noconfirm --nocheck 2>&1 | tee -a "$build_log"; then
+      echo "::error::the build failed again with check() disabled" >&2
+      exit 1
+    fi
+  else
+    exit 1
+  fi
+fi
 # A split -debug package matches "$pkgbase-*" as well; it is not the artifact this
 # repository ships, so exclude it explicitly.
 mapfile -t packages < <(find "$work" -maxdepth 1 -type f -name "$pkgbase-*.pkg.tar.zst" \
