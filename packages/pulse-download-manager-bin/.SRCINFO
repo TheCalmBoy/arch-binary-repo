@@ -1,7 +1,7 @@
 pkgbase = pulse-download-manager-bin
 	pkgdesc = Pulse is a cross-platform download manager for direct links, YouTube videos, torrents and FTP transfers.
 	pkgver = 1.0.68
-	pkgrel = 1
+	pkgrel = 2
 	url = https://github.com/TheGreatAzizi/Pulse-Download-Manager
 	arch = x86_64
 	license = GPL-3.0-or-later
