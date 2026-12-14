@@ -168,6 +168,7 @@ jobs:
             docker run --rm --pull=always \
               --volume "$preflight:/workspace" --workdir /workspace \
               --env GITHUB_WORKSPACE=/workspace \
+              --env SKIP_CHECK="${SKIP_CHECK:-0}" \
               archlinux:base-devel bash scripts/build-package.sh "$PKGBASE" 2>&1 \
               | tee "$RUNNER_TEMP/build-$attempt.log"
           }
