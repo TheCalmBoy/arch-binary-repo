@@ -57,7 +57,17 @@ fi
 mkdir -p "$output_dir"
 chown -R builder:builder "$output_dir"
 retry runuser -u builder -- bash -c 'cd "$1" && SRCDEST="$1/sources" makepkg --cleanbuild --nodeps --noconfirm' _ "$work"
-mapfile -t packages < <(find "$work" -maxdepth 1 -type f -name "$pkgbase-*.pkg.tar.zst" -print)
+# A split -debug package matches "$pkgbase-*" as well; it is not the artifact this
+# repository ships, so exclude it explicitly.
+mapfile -t packages < <(find "$work" -maxdepth 1 -type f -name "$pkgbase-*.pkg.tar.zst" \
+  ! -name "$pkgbase-debug-*.pkg.tar.zst" -print)
 ((${#packages[@]} > 0)) || { echo "makepkg produced no package" >&2; exit 1; }
 for package in "${packages[@]}"; do cp "$package" "$output_dir/"; done
-python "$GITHUB_WORKSPACE/scripts/validate-package.py" "$pkgbase" --check-dependencies "$output_dir"/*.pkg.tar.zst
+shopt -s nullglob
+primary=()
+for candidate in "$output_dir"/"$pkgbase"-*.pkg.tar.zst; do
+  [[ $(basename "$candidate") == "$pkgbase-debug-"* ]] && continue
+  primary+=("$candidate")
+done
+((${#primary[@]} > 0)) || { echo "no package artifact to validate" >&2; exit 1; }
+python "$GITHUB_WORKSPACE/scripts/validate-package.py" "$pkgbase" --check-dependencies "${primary[@]}"

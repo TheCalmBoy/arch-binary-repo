@@ -353,7 +353,10 @@ def render_deb_recipe(pkgbase, version, repo, source_name, source, checksum, deb
         f"source=({shell_quote(source)})",
         f"sha256sums=({shell_quote(checksum)})",
         f"noextract=({shell_quote(source_name)})",
-        "options=('!strip')" if deb_evidence.get("electron_bundle") else "",
+        # Upstream binary mode: vendor binaries are not ours to rewrite, and a
+        # -debug split would carry no symbols, bloat the build and break the
+        # single-artifact contract. Source builds keep stock makepkg behaviour.
+        "options=('!strip' '!debug')",
     ]
     pkgbuild = "\n".join(line for line in pkgbuild_lines if line)
     pkgbuild += (
@@ -377,7 +380,8 @@ def render_deb_recipe(pkgbase, version, repo, source_name, source, checksum, deb
         f"\tsource = {source}",
         f"\tsha256sums = {checksum}",
         f"\tnoextract = {source_name}",
-        *(["\toptions = !strip"] if deb_evidence.get("electron_bundle") else []),
+        "\toptions = !strip",
+        "\toptions = !debug",
         "",
         f"pkgname = {pkgbase}",
     ]
@@ -427,7 +431,10 @@ def render_arch_package_recipe(pkgbase, version, repo, source_name, source, chec
         f"source=({shell_quote(source)})",
         f"sha256sums=({shell_quote(checksum)})",
         f"noextract=({shell_quote(source_name)})",
-        "options=('!strip')" if archive_evidence.get("electron_bundle") else "",
+        # Upstream binary mode: vendor binaries are not ours to rewrite, and a
+        # -debug split would carry no symbols, bloat the build and break the
+        # single-artifact contract. Source builds keep stock makepkg behaviour.
+        "options=('!strip' '!debug')",
     ]
     excludes = " ".join(f"--exclude={shell_quote(member)}" for member in ARCH_METADATA_MEMBERS)
     pkgbuild = "\n".join(line for line in pkgbuild_lines if line)
@@ -448,7 +455,8 @@ def render_arch_package_recipe(pkgbase, version, repo, source_name, source, chec
         f"\tsource = {source}",
         f"\tsha256sums = {checksum}",
         f"\tnoextract = {source_name}",
-        *(["\toptions = !strip"] if archive_evidence.get("electron_bundle") else []),
+        "\toptions = !strip",
+        "\toptions = !debug",
         "",
         f"pkgname = {pkgbase}",
     ]
