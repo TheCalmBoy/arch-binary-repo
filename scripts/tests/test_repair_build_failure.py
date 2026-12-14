@@ -44,16 +44,26 @@ src/main.c:12:3: error: 'foo' undeclared
 
 class SignatureTests(unittest.TestCase):
     def test_go_cgo_lto_failure_is_recognised(self):
-        option, explanation = repair_module.matched_repair(GO_LTO_FAILURE)
-        self.assertEqual(option, "!lto")
+        kind, value, explanation = repair_module.matched_repair(GO_LTO_FAILURE)
+        self.assertEqual((kind, value), ("option", "!lto"))
         self.assertIn("LTO", explanation)
 
+    def test_missing_setuptools_backend_is_recognised(self):
+        log = ("ERROR Backend 'setuptools.build_meta' is not available.\n"
+               "ModuleNotFoundError: No module named 'setuptools'\n"
+               "==> ERROR: A failure occurred in build().\n")
+        kind, value, explanation = repair_module.matched_repair(log)
+        self.assertEqual((kind, value), ("makedepends", "python-setuptools"))
+        self.assertIn("--no-isolation", explanation)
+
     def test_compiler_lto_crash_is_recognised(self):
-        self.assertEqual(repair_module.matched_repair("lto1: fatal error: internal error")[0], "!lto")
+        kind, value, _ = repair_module.matched_repair("lto1: fatal error: internal error")
+        self.assertEqual((kind, value), ("option", "!lto"))
 
     def test_unknown_failure_is_not_guessed(self):
-        option, explanation = repair_module.matched_repair(UNKNOWN_FAILURE)
-        self.assertIsNone(option)
+        kind, value, explanation = repair_module.matched_repair(UNKNOWN_FAILURE)
+        self.assertIsNone(kind)
+        self.assertEqual(value, "")
         self.assertEqual(explanation, "")
 
 
@@ -87,6 +97,29 @@ class OptionEditingTests(unittest.TestCase):
         self.assertEqual(again, text)
 
 
+class MakedependEditingTests(unittest.TestCase):
+    def test_appends_to_an_existing_array(self):
+        text, changed = repair_module.add_makedepend("makedepends=('python-build' 'python-wheel')\n", "python-setuptools")
+        self.assertTrue(changed)
+        self.assertEqual(text, "makedepends=('python-build' 'python-wheel' 'python-setuptools')\n")
+
+    def test_creates_the_array_when_absent(self):
+        text, changed = repair_module.add_makedepend("arch=('any')\n", "python-setuptools")
+        self.assertTrue(changed)
+        self.assertIn("makedepends=('python-setuptools')", text)
+
+    def test_existing_dependency_is_left_alone(self):
+        text, changed = repair_module.add_makedepend("makedepends=(python-setuptools)\n", "python-setuptools")
+        self.assertFalse(changed)
+
+    def test_srcinfo_makedepend_is_added_once(self):
+        text, changed = repair_module.add_srcinfo_makedepend(SRCINFO, "python-setuptools")
+        self.assertTrue(changed)
+        self.assertIn("\tmakedepends = python-setuptools", text)
+        again, changed_again = repair_module.add_srcinfo_makedepend(text, "python-setuptools")
+        self.assertFalse(changed_again)
+
+
 class RepairTests(unittest.TestCase):
     def write_package(self, root, pkgbuild=PKGBUILD, srcinfo=SRCINFO):
         folder = Path(root) / "packages" / "graftcp"
@@ -105,9 +138,28 @@ class RepairTests(unittest.TestCase):
             finally:
                 repair_module.ROOT = original
             self.assertTrue(result["repaired"], result)
-            self.assertEqual(result["option"], "!lto")
+            self.assertEqual(result["value"], "!lto")
             self.assertIn("options=('!lto')", (folder / "PKGBUILD").read_text(encoding="utf-8"))
             self.assertIn("options = !lto", (folder / ".SRCINFO").read_text(encoding="utf-8"))
+
+    def test_repairs_a_missing_setuptools_backend(self):
+        log = "ERROR Backend 'setuptools.build_meta' is not available.\nNo module named 'setuptools'\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = self.write_package(
+                temporary,
+                pkgbuild="pkgname=python-tool\npkgver=1.0\npkgrel=1\narch=('any')\nmakedepends=('python-build' 'python-wheel')\n",
+                srcinfo="pkgbase = python-tool\n\tpkgver = 1.0\n\tarch = any\n\tmakedepends = python-build\n\n",
+            )
+            original = repair_module.ROOT
+            repair_module.ROOT = Path(temporary)
+            try:
+                result = repair_module.repair("graftcp", log)
+            finally:
+                repair_module.ROOT = original
+            self.assertTrue(result["repaired"], result)
+            self.assertEqual(result["kind"], "makedepends")
+            self.assertIn("python-setuptools", (folder / "PKGBUILD").read_text(encoding="utf-8"))
+            self.assertIn("makedepends = python-setuptools", (folder / ".SRCINFO").read_text(encoding="utf-8"))
 
     def test_unknown_failure_changes_nothing(self):
         with tempfile.TemporaryDirectory() as temporary:

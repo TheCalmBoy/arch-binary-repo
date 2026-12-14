@@ -12,6 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OPTIONS_LINE = re.compile(r"(?m)^options=\((.*)\)[ \t]*$")
+MAKEDEPENDS_LINE = re.compile(r"(?m)^makedepends=\((.*)\)[ \t]*$")
 ARCH_LINE = re.compile(r"(?m)^arch=\([^\n]*\)$")
 PKGREL_LINE = re.compile(r"(?m)^pkgrel=[^\n]*$")
 SRCINFO_OPTIONS = re.compile(r"(?m)^\toptions = .*$")
@@ -19,19 +20,27 @@ SRCINFO_OPTIONS = re.compile(r"(?m)^\toptions = .*$")
 REPAIRS = (
     (
         ("disallowed LTO section", "lto1: fatal error", "failed to merge target specific data"),
+        "option",
         "!lto",
         "the toolchain cannot link objects built with LTO (Go cgo rejects "
         ".gnu.debuglto_ sections); this package must build without LTO",
+    ),
+    (
+        ("Backend 'setuptools.build_meta' is not available", "No module named 'setuptools'"),
+        "makedepends",
+        "python-setuptools",
+        "python-build runs with --no-isolation, so the setuptools backend must be "
+        "installed; the recipe omits it from makedepends",
     ),
 )
 
 
 def matched_repair(build_log):
-    """Return (option, explanation) for the first recognised failure signature."""
-    for signatures, option, explanation in REPAIRS:
+    """Return (kind, value, explanation) for the first recognised failure signature."""
+    for signatures, kind, value, explanation in REPAIRS:
         if any(signature in build_log for signature in signatures):
-            return option, explanation
-    return None, ""
+            return kind, value, explanation
+    return None, "", ""
 
 
 def _bare_option(item):
@@ -57,6 +66,34 @@ def add_build_option(pkgbuild, option):
     raise ValueError("PKGBUILD has no arch= or pkgrel= line to anchor an options array")
 
 
+def add_makedepend(pkgbuild, package):
+    """Append a build dependency, creating the array when the recipe has none."""
+    match = MAKEDEPENDS_LINE.search(pkgbuild)
+    if match:
+        items = match.group(1).split()
+        if any(_bare_option(item) == package for item in items):
+            return pkgbuild, False
+        quoted = any(item.startswith(("'", '"')) for item in items) or not items
+        rendered = f"'{package}'" if quoted else package
+        replacement = f"makedepends=({' '.join(items + [rendered])})"
+        return pkgbuild[: match.start()] + replacement + pkgbuild[match.end() :], True
+    for anchor in (ARCH_LINE, PKGREL_LINE):
+        match = anchor.search(pkgbuild)
+        if match:
+            insertion = f"\nmakedepends=('{package}')"
+            return pkgbuild[: match.end()] + insertion + pkgbuild[match.end() :], True
+    raise ValueError("PKGBUILD has no arch= or pkgrel= line to anchor makedepends")
+
+
+def add_srcinfo_makedepend(srcinfo, package):
+    if any(line.strip() == f"makedepends = {package}" for line in srcinfo.splitlines()):
+        return srcinfo, False
+    match = re.search(r"(?m)^\tarch = [^\n]*$", srcinfo)
+    if not match:
+        raise ValueError(".SRCINFO has no arch field to anchor makedepends")
+    return srcinfo[: match.end()] + f"\n\tmakedepends = {package}" + srcinfo[match.end() :], True
+
+
 def add_srcinfo_option(srcinfo, option):
     """Keep .SRCINFO in step with the PKGBUILD options array."""
     field = f"\toptions = {option}"
@@ -69,21 +106,25 @@ def add_srcinfo_option(srcinfo, option):
 
 
 def repair(pkgbase, build_log):
-    option, explanation = matched_repair(build_log)
-    if not option:
+    kind, value, explanation = matched_repair(build_log)
+    if not kind:
         return {"repaired": False, "reason": "build failure did not match a known signature"}
     folder = ROOT / "packages" / pkgbase
     pkgbuild_path = folder / "PKGBUILD"
     srcinfo_path = folder / ".SRCINFO"
     if not pkgbuild_path.is_file() or not srcinfo_path.is_file():
         return {"repaired": False, "reason": f"missing recipe files for {pkgbase}"}
-    pkgbuild, changed_build = add_build_option(pkgbuild_path.read_text(encoding="utf-8"), option)
-    srcinfo, changed_srcinfo = add_srcinfo_option(srcinfo_path.read_text(encoding="utf-8"), option)
+    if kind == "option":
+        pkgbuild, changed_build = add_build_option(pkgbuild_path.read_text(encoding="utf-8"), value)
+        srcinfo, changed_srcinfo = add_srcinfo_option(srcinfo_path.read_text(encoding="utf-8"), value)
+    else:
+        pkgbuild, changed_build = add_makedepend(pkgbuild_path.read_text(encoding="utf-8"), value)
+        srcinfo, changed_srcinfo = add_srcinfo_makedepend(srcinfo_path.read_text(encoding="utf-8"), value)
     if not changed_build and not changed_srcinfo:
-        return {"repaired": False, "reason": f"{option} was already set; this failure needs a human"}
+        return {"repaired": False, "reason": f"{value} was already set; this failure needs a human"}
     pkgbuild_path.write_text(pkgbuild, encoding="utf-8")
     srcinfo_path.write_text(srcinfo, encoding="utf-8")
-    return {"repaired": True, "option": option, "reason": explanation}
+    return {"repaired": True, "kind": kind, "value": value, "reason": explanation}
 
 
 def main():
