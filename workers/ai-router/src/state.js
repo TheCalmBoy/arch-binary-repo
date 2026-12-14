@@ -206,10 +206,11 @@ export class RouterState {
     if (!row || row.in_flight !== input.request_id) return json({ error: "reservation_not_found" }, 409);
     const encoded = JSON.stringify(input.response);
     if (encoded.length > 40_000) return json({ error: "response_too_large" }, 413);
+    // A completed inference is a known spend: the cap check on total_neurons already
+    // guards the overshoot of at most one request. Parking here made every request
+    // that outran the provider's usage reporting burn an account for 45 minutes.
     this.ctx.storage.sql.exec(
-      `UPDATE accounts SET in_flight=NULL, in_flight_since=NULL, pending_baseline=?, pending_since=? WHERE alias=?`,
-      row.total_neurons,
-      now,
+      "UPDATE accounts SET in_flight=NULL, in_flight_since=NULL WHERE alias=?",
       input.alias,
     );
     this.ctx.storage.sql.exec(
