@@ -1,4 +1,4 @@
-import { PENDING_EXPIRY_MS, isPendingExpired } from "./pending-expiry.mjs";
+import { PENDING_EXPIRY_MS, isPendingExpired, resolvePending } from "./pending-expiry.mjs";
 
 const SQL = `
 CREATE TABLE IF NOT EXISTS accounts (
@@ -105,22 +105,17 @@ export class RouterState {
     const newUsageDay = Boolean(previous?.usage_day && previous.usage_day !== input.utc_day);
     const flightBaseline = newUsageDay ? 0 : previous?.total_neurons ?? 0;
     const flightObserved = Boolean(staleFlight && input.total_neurons > flightBaseline);
-    const pendingExpired = isPendingExpired(previous, now);
-    let pendingBaseline = (newUsageDay || pendingExpired) ? null : previous?.pending_baseline ?? null;
-    let pendingSince = (newUsageDay || pendingExpired) ? null : previous?.pending_since ?? null;
-    if (pendingBaseline != null && input.total_neurons > pendingBaseline) {
-      pendingBaseline = null;
-      pendingSince = null;
-    }
-    if (staleFlight) {
-      // Keep the original start of an existing doubt window. Re-stamping it on
-      // every snapshot means the expiry in isPendingExpired can never elapse,
-      // because status polling itself keeps the account parked forever.
-      pendingBaseline = flightObserved ? null : previous?.pending_baseline ?? flightBaseline;
-      pendingSince = flightObserved
-        ? null
-        : previous?.pending_baseline != null ? previous.pending_since ?? now : now;
-    }
+    const resolved = resolvePending({
+      previous,
+      now,
+      staleFlight,
+      flightObserved,
+      flightBaseline,
+      totalNeurons: input.total_neurons,
+      newUsageDay,
+    });
+    const pendingBaseline = resolved.pendingBaseline;
+    const pendingSince = resolved.pendingSince;
     this.ctx.storage.sql.exec(
       `UPDATE accounts SET total_neurons=?, usage_day=?, observed_at=?, pending_baseline=?, pending_since=?,
        in_flight=?, in_flight_since=? WHERE alias=?`,
