@@ -1,0 +1,22 @@
+pkgbase = ungoogled-chromium-portable-bin
+	pkgdesc = Upstream ungoogled-chromium-portable binary repackaged for Arch Linux
+	pkgver = 159.0.8154.58
+	pkgrel = 2
+	url = https://github.com/ungoogled-software/ungoogled-chromium-portablelinux
+	arch = x86_64
+	license = custom
+	depends = alsa-lib
+	depends = at-spi2-core
+	depends = libx11
+	depends = libxcomposite
+	depends = libxdamage
+	depends = libxext
+	depends = libxfixes
+	depends = libxrandr
+	source = ungoogled-chromium-portable-bin.tar.xz::https://github.com/ungoogled-software/ungoogled-chromium-portablelinux/releases/download/159.0.8154.58-2/ungoogled-chromium-159.0.8154.58-1-x86_64_linux.tar.xz
+	sha256sums = 763041d3ceeff1271b70575377eb3bd30d72a27bf2edeab2d248a3011de1553b
+	noextract = ungoogled-chromium-portable-bin.tar.xz
+	options = !strip
+	options = !debug
+
+pkgname = ungoogled-chromium-portable-bin
