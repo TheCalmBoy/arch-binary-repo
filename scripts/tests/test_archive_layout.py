@@ -19,6 +19,20 @@ PORTABLE = [
 FHS = ["pkg/usr/bin/tool", "pkg/usr/share/doc/tool/README", "pkg/etc/tool.conf"]
 
 
+class ReleaseVersionTests(unittest.TestCase):
+    def test_release_number_becomes_pkgrel(self):
+        self.assertEqual(layout_module.release_pkgver("159.0.8154.58-2"), ("159.0.8154.58", "2"))
+
+    def test_plain_version_keeps_pkgrel_one(self):
+        self.assertEqual(layout_module.release_pkgver("v1.0.68"), ("1.0.68", "1"))
+
+    def test_hyphenated_suffix_cannot_reach_pkgver(self):
+        self.assertEqual(layout_module.release_pkgver("v3.8.55-hotfix.1"), ("3.8.55_hotfix.1", "1"))
+
+    def test_empty_tag_is_not_fatal(self):
+        self.assertEqual(layout_module.release_pkgver(""), ("0", "1"))
+
+
 class ClassifyTests(unittest.TestCase):
     def test_portable_bundle_is_recognised(self):
         result = layout_module.classify_layout(PORTABLE)

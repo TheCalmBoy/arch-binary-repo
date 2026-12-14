@@ -187,7 +187,8 @@ def _quote(value):
     return "'" + str(value).replace("'", "'" + chr(92) + "''") + "'"
 
 
-def render_archive_recipe(pkgbase, version, repo, source_name, source, checksum, layout, elf_evidence=None):
+def render_archive_recipe(pkgbase, version, repo, source_name, source, checksum, layout,
+                          elf_evidence=None, pkgrel="1"):
     """Render a -bin recipe for a generic upstream archive."""
     dependencies, unmapped = dependencies_from_elf((elf_evidence or {}).get("needed") or [])
     launcher = choose_launcher(layout, pkgbase) if not layout.get("fhs_layout") else None
@@ -199,7 +200,7 @@ def render_archive_recipe(pkgbase, version, repo, source_name, source, checksum,
     head = [
         f"pkgname={_quote(pkgbase)}",
         f"pkgver={_quote(version)}",
-        "pkgrel=1",
+        f"pkgrel={pkgrel}",
         f"pkgdesc={_quote(description)}",
         "arch=('x86_64')",
         f"url={_quote(f'https://github.com/{repo}')}",
@@ -245,7 +246,7 @@ def render_archive_recipe(pkgbase, version, repo, source_name, source, checksum,
         f"pkgbase = {pkgbase}",
         f"\tpkgdesc = {description}",
         f"\tpkgver = {version}",
-        "\tpkgrel = 1",
+        f"\tpkgrel = {pkgrel}",
         f"\turl = https://github.com/{repo}",
         "\tarch = x86_64",
         "\tlicense = custom",
@@ -259,3 +260,22 @@ def render_archive_recipe(pkgbase, version, repo, source_name, source, checksum,
         f"pkgname = {pkgbase}",
     ]
     return pkgbuild, "\n".join(srcinfo) + "\n"
+
+
+_INVALID_PKGVER = "[^0-9A-Za-z._+]"
+
+
+def release_pkgver(tag):
+    """Split a release tag into a legal pkgver and a pkgrel.
+
+    Arch rejects '-', ':' and '/' in pkgver, while release tags routinely carry
+    them: "159.0.8154.58-2" is version 159.0.8154.58 at pkgrel 2, and
+    "v3.8.55-hotfix.1" has to become 3.8.55_hotfix.1.
+    """
+    cleaned = (tag or "").strip().lstrip("vV")
+    if not cleaned:
+        return "0", "1"
+    match = re.fullmatch(r"(.+)-(\d+)", cleaned)
+    pkgver, pkgrel = (match.group(1), match.group(2)) if match else (cleaned, "1")
+    pkgver = re.sub(_INVALID_PKGVER, "_", pkgver).strip("._")
+    return (pkgver or "0"), pkgrel
