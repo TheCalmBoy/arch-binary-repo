@@ -11,6 +11,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rationale as why  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 SAFE_NAMES = {"PKGBUILD", ".SRCINFO", "package.toml", "README.md", "install.sh"}
 MAX_FILES = 12
@@ -39,12 +42,36 @@ def package_files(pkgbase):
     return files
 
 
+def previous_rationale(pkgbase, limit=4000):
+    """The reasoning this package carried last time, so a repeat is visible."""
+    path = ROOT / "packages" / pkgbase / "RATIONALE.md"
+    if not path.is_file() or path.is_symlink():
+        return ""
+    return path.read_text(encoding="utf-8")[:limit]
+
+
 def safe_name(name):
     return name in SAFE_NAMES or name.endswith((".install", ".patch", ".service", ".desktop", ".conf"))
 
 
 def markdown_text(value):
     return html.escape(str(value)).replace("|", "&#124;").replace("\n", " ").replace("\r", " ")
+
+
+def record_review_reasoning(pkgbase, result):
+    """Store why the review raised or dropped its findings, best effort."""
+    try:
+        recorded = why.validate(result.get("rationale"), require=False,
+                                require_items=bool(result.get("findings")))
+        if recorded is None:
+            return
+        path = ROOT / "packages" / pkgbase / why.RATIONALE_NAME
+        if path.is_symlink():
+            return
+        existing = path.read_text(encoding="utf-8") if path.is_file() else ""
+        path.write_text(why.merge(existing, why.render_section("AI review", recorded)), encoding="utf-8")
+    except (OSError, why.RationaleError):
+        return
 
 
 def write_report(path, status, summary, findings=(), details=""):
@@ -130,6 +157,7 @@ def main():
         "session_key": suffix,
         "files": files,
         "upstream_evidence": "",
+        "previous_rationale": previous_rationale(pkgbase),
         "build_log_excerpt": "",
     }
     encoded_payload = json.dumps(payload).encode()
@@ -165,6 +193,7 @@ def main():
             return
     findings = result["findings"]
     status = "reviewed; suggested edits applied for human review" if result.get("changes") else "reviewed; no recipe edits suggested"
+    record_review_reasoning(pkgbase, result)
     summary = result.get("summary") or "Review completed."
     if not findings:
         summary = f"No actionable findings. {summary}"

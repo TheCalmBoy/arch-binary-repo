@@ -6,6 +6,9 @@ import sys
 import tomllib
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rationale as why  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED = {"PKGBUILD", ".SRCINFO", "package.toml", "README.md", "install.sh"}
 MAX_FILE_BYTES = 24 * 1024
@@ -14,6 +17,15 @@ MAX_TOTAL_BYTES = 32 * 1024
 
 def allowed(name):
     return name in ALLOWED or name.endswith((".install", ".patch", ".service", ".desktop", ".conf"))
+
+
+def write_rationale(pkgbase, title, recorded):
+    """Record the reasoning next to the recipe so the next run can read it."""
+    if recorded is None:
+        return
+    path = ROOT / "packages" / pkgbase / why.RATIONALE_NAME
+    existing = path.read_text(encoding="utf-8") if path.is_file() else ""
+    path.write_text(why.merge(existing, why.render_section(title, recorded)), encoding="utf-8")
 
 
 def main():
@@ -31,6 +43,14 @@ def main():
     valid_count = 0 <= len(changes) <= 8 if review else 1 <= len(changes) <= 8
     if not valid_count:
         raise SystemExit("review patch must contain at most 8 files" if review else "patch must contain between 1 and 8 files")
+    changes_for_reasoning = response.get("changes") or []
+    findings_for_reasoning = response.get("findings") if review else []
+    try:
+        recorded_reasoning = why.validate(response.get("rationale"),
+                                          require_items=bool(changes_for_reasoning or findings_for_reasoning))
+    except why.RationaleError as error:
+        raise SystemExit(f"router response has an unusable rationale: {error}") from error
+
     if review and (not isinstance(response.get("findings"), list) or len(response["findings"]) > 12):
         raise SystemExit("review response has invalid findings")
     if review:
@@ -88,6 +108,7 @@ def main():
             raise SystemExit("PKGBUILD and .SRCINFO must retain the exact verified upstream asset URL")
     for target, data in pending:
         target.write_bytes(data)
+    write_rationale(pkgbase, "AI review" if review else "AI repair", recorded_reasoning)
     print(response.get("summary", "Candidate package files prepared."))
 
 
