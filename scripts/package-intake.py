@@ -735,8 +735,10 @@ def main():
                 f'srcinfo_source = {json.dumps(source_name + "::" + source_pattern)}',
             ])
     (destination / "package.toml").write_text("\n".join(metadata) + "\n", encoding="utf-8")
+    # The launcher is evidence about the payload, whether or not a recipe already
+    # exists, so it is always computed before the recipe branch.
+    launcher = launcher_for(archive_evidence, deb_evidence, elf_evidence, pkgbase)
     if not aur_reference:
-        launcher = launcher_for(archive_evidence, deb_evidence, elf_evidence, pkgbase)
         if archive_evidence:
             recipe = render_arch_package_recipe(pkgbase, version, repo, source_name, source, checksum,
                                                 archive_evidence, launcher=launcher)
