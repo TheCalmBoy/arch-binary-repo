@@ -81,6 +81,7 @@ jobs:
       - name: Prepare GitHub release candidate and evidence
         if: needs.authorize.outputs.source_type == 'github'
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           INTAKE_EVIDENCE_PATH: ${{ runner.temp }}/package-intake-evidence.json
         run: python3 scripts/package-intake.py prepare-github
       - name: Snapshot the deterministic recipe

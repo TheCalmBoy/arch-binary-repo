@@ -57,14 +57,24 @@ def output(values):
             file.write(f"{key}={value}\n")
 
 
+def github_headers(accept="application/vnd.github+json"):
+    """Authenticate GitHub API calls: an anonymous runner shares 60 requests/hour."""
+    headers = {"Accept": accept, "User-Agent": "arch-binary-repo-intake/1"}
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
 def get_json(url):
-    request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json", "User-Agent": "arch-binary-repo-intake/1"})
+    request = urllib.request.Request(url, headers=github_headers())
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.load(response)
 
 
 def get_excerpt(url, limit=12000):
-    request = urllib.request.Request(url, headers={"User-Agent": "arch-binary-repo-intake/1"})
+    headers = github_headers("text/plain") if "api.github.com" in url else {"User-Agent": "arch-binary-repo-intake/1"}
+    request = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(request, timeout=30) as response:
         return response.read(limit).decode("utf-8", errors="replace")
 
