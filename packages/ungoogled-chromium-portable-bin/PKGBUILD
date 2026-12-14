@@ -1,0 +1,31 @@
+pkgname='ungoogled-chromium-portable-bin'
+pkgver='159.0.8154.58'
+pkgrel=2
+pkgdesc='Upstream ungoogled-chromium-portable binary repackaged for Arch Linux'
+arch=('x86_64')
+url='https://github.com/ungoogled-software/ungoogled-chromium-portablelinux'
+license=('custom')
+depends=('alsa-lib' 'at-spi2-core' 'libx11' 'libxcomposite' 'libxdamage' 'libxext' 'libxfixes' 'libxrandr')
+source=('ungoogled-chromium-portable-bin.tar.xz::https://github.com/ungoogled-software/ungoogled-chromium-portablelinux/releases/download/159.0.8154.58-2/ungoogled-chromium-159.0.8154.58-1-x86_64_linux.tar.xz')
+sha256sums=('763041d3ceeff1271b70575377eb3bd30d72a27bf2edeab2d248a3011de1553b')
+noextract=('ungoogled-chromium-portable-bin.tar.xz')
+options=('!strip' '!debug')
+
+package() {
+  install -d "$pkgdir/opt/ungoogled-chromium-portable-bin"
+  bsdtar -xf "$srcdir/ungoogled-chromium-portable-bin.tar.xz" -C "$pkgdir/opt/ungoogled-chromium-portable-bin" --strip-components=1
+  install -d "$pkgdir/usr/bin"
+  ln -sf '/opt/ungoogled-chromium-portable-bin/chrome-wrapper' "$pkgdir/usr/bin/ungoogled-chromium-portable"
+  install -d "$pkgdir/usr/share/icons/hicolor/48x48/apps"
+  install -Dm644 "$pkgdir/opt/ungoogled-chromium-portable-bin/product_logo_48.png" "$pkgdir/usr/share/icons/hicolor/48x48/apps/ungoogled-chromium-portable.png"
+  install -d "$pkgdir/usr/share/applications"
+  cat > "$pkgdir/usr/share/applications/ungoogled-chromium-portable.desktop" <<'DESKTOP'
+[Desktop Entry]
+Name=ungoogled-chromium-portable
+Exec=/usr/bin/ungoogled-chromium-portable %U
+Terminal=false
+Type=Application
+Icon=ungoogled-chromium-portable
+Categories=Network;WebBrowser;
+DESKTOP
+}
