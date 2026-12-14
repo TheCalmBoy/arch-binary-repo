@@ -1,3 +1,4 @@
+import { isPendingExpired } from "./pending-expiry.mjs";
 import { RouterState } from "./state.js";
 import {
   ANALYTICS_SCAN_MAX_MS,
@@ -439,7 +440,8 @@ async function accountStatus(env) {
       const usage = await readDailyUsage(account, timeoutMs);
       const snapshot = await statePost(state, "/snapshot", { alias: account.alias, total_neurons: usage.total, utc_day: usage.date });
       const row = snapshot.account;
-      const status = row.pending_baseline != null
+      const pendingExpired = isPendingExpired(row, Date.now());
+      const status = row.pending_baseline != null && !pendingExpired
         ? "analytics_pending"
         : usage.total >= cap || row.exhausted_until > Date.now()
           ? "quota_exhausted"
@@ -449,7 +451,7 @@ async function accountStatus(env) {
         status,
         explain: explainAccountError(status, row.pending_since),
         pending_since: row.pending_since ?? null,
-        parked_until: row.pending_baseline != null ? utcResetIso() : null,
+        parked_until: row.pending_baseline != null && !pendingExpired ? utcResetIso() : null,
         used_neurons: usage.total,
         remaining_neurons: Math.max(0, cap - usage.total),
         daily_cap_neurons: cap,
