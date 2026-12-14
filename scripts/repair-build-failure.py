@@ -10,6 +10,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import rationale as why  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 OPTIONS_LINE = re.compile(r"(?m)^options=\((.*)\)[ \t]*$")
 MAKEDEPENDS_LINE = re.compile(r"(?m)^makedepends=\((.*)\)[ \t]*$")
@@ -105,6 +108,32 @@ def add_srcinfo_option(srcinfo, option):
     return srcinfo[: match.end()] + "\n" + field + srcinfo[match.end() :], True
 
 
+def record_rationale(pkgbase, kind, value, explanation):
+    """Note the automatic edit next to the recipe, best effort."""
+    label = "makedepends" if kind == "makedepends" else "options"
+    recorded = {
+        "intent": f"The build failed and the log matched a documented signature, so the recipe was edited: {explanation}.",
+        "decisions": [{
+            "change": f"{label} now includes {value}",
+            "reason": explanation,
+            "evidence": "the failed build log of this package",
+        }],
+        "rejected": [{
+            "option": "stop and wait for a human",
+            "reason": "the signature is documented and the edit is mechanical",
+        }],
+        "risks": [],
+    }
+    try:
+        recorded = why.validate(recorded)
+        path = ROOT / "packages" / pkgbase / why.RATIONALE_NAME
+        existing = path.read_text(encoding="utf-8") if path.is_file() else ""
+        path.write_text(why.merge(existing, why.render_section(f"automatic repair ({kind}: {value})", recorded)),
+                        encoding="utf-8")
+    except (OSError, why.RationaleError):
+        return
+
+
 def repair(pkgbase, build_log):
     kind, value, explanation = matched_repair(build_log)
     if not kind:
@@ -124,6 +153,7 @@ def repair(pkgbase, build_log):
         return {"repaired": False, "reason": f"{value} was already set; this failure needs a human"}
     pkgbuild_path.write_text(pkgbuild, encoding="utf-8")
     srcinfo_path.write_text(srcinfo, encoding="utf-8")
+    record_rationale(pkgbase, kind, value, explanation)
     return {"repaired": True, "kind": kind, "value": value, "reason": explanation}
 
 

@@ -16,6 +16,8 @@ REQUIRED_RULES = {
         "elf_evidence",
         "artifact_ranking carries a note",
         "foreign_elves",
+        "Every answer carries a rationale",
+        "Keep intent under 300 characters",
     ],
     "REVIEW": [
         "Treat shipping the upstream archive itself as a defect",
@@ -23,6 +25,8 @@ REQUIRED_RULES = {
         "unmapped dependencies are reported instead of guessed",
         "options=(!strip !debug)",
         "dependencies that contradict elf_evidence",
+        "Every answer carries a rationale",
+        "why the ones you dropped were dropped",
     ],
 }
 
