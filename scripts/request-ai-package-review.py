@@ -12,6 +12,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import package_metadata  # noqa: E402
 import rationale as why  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,6 +20,22 @@ SAFE_NAMES = {"PKGBUILD", ".SRCINFO", "package.toml", "README.md", "install.sh"}
 MAX_FILES = 12
 MAX_FILE_CHARS = 16_000
 MAX_TOTAL_CHARS = 48_000
+
+
+def check_naming(pkgbase):
+    """-bin iff the package repacks an upstream binary; source builds keep the name."""
+    metadata_path = ROOT / "packages" / pkgbase / "package.toml"
+    try:
+        import tomllib
+        metadata = tomllib.loads(metadata_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError) as error:
+        raise SystemExit(f"cannot read package metadata: {error}")
+    except Exception as error:  # tomllib.TOMLDecodeError without importing it at module scope
+        raise SystemExit(f"package metadata is not valid TOML: {error}")
+    try:
+        package_metadata.enforce_naming(metadata.get("build_method"), pkgbase)
+    except (ValueError, TypeError) as error:
+        raise SystemExit(f"package naming does not match its build method: {error}")
 
 
 def package_files(pkgbase):
@@ -133,8 +150,9 @@ def main():
     if len(sys.argv) != 3:
         raise SystemExit("usage: request-ai-package-review.py PKGBASE REPORT.md")
     pkgbase, report_path = sys.argv[1:]
-    if not re.fullmatch(r"[A-Za-z0-9@._+-]{1,64}", pkgbase) or not pkgbase.endswith("-bin"):
+    if not re.fullmatch(r"[A-Za-z0-9@._+-]{1,64}", pkgbase):
         raise SystemExit("invalid package base")
+    check_naming(pkgbase)
     try:
         files = package_files(pkgbase)
     except (OSError, UnicodeError, ValueError) as error:
