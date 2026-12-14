@@ -1,0 +1,6 @@
+pkgbase = "graftcp"
+source = "aur"
+aur_pkgbase = "graftcp"
+acquisition = "aur-recipe"
+build_method = "source_build"
+source_origin = "aur"
