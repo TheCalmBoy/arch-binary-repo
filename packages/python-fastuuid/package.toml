@@ -1,0 +1,6 @@
+pkgbase = "python-fastuuid"
+source = "aur"
+aur_pkgbase = "python-fastuuid"
+acquisition = "aur-recipe"
+build_method = "source_build"
+source_origin = "aur"
