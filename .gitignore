@@ -4,3 +4,6 @@
 /work/
 __pycache__/
 *.py[cod]
+
+# Wrangler local state (never commit)
+**/.wrangler/
