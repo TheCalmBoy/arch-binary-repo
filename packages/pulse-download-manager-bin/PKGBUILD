@@ -1,6 +1,6 @@
 pkgname='pulse-download-manager-bin'
 pkgver='1.0.68'
-pkgrel=1
+pkgrel=2
 pkgdesc='Pulse is a cross-platform download manager for direct links, YouTube videos, torrents and FTP transfers.'
 arch=('x86_64')
 url='https://github.com/TheGreatAzizi/Pulse-Download-Manager'
@@ -17,4 +17,6 @@ package() {
   for member in $(ar t "$srcdir/pulse-download-manager-bin.deb" | grep '^data\.tar'); do
     ar p "$srcdir/pulse-download-manager-bin.deb" "$member" | bsdtar -xpf - -C "$pkgdir"
   done
+  install -d "$pkgdir/usr/bin"
+  ln -sf '/opt/Pulse/pulse-download-manager' "$pkgdir/usr/bin/pulse-download-manager"
 }
