@@ -187,8 +187,10 @@ jobs:
                 exit 0
               fi
             fi
-            if grep -q 'A failure occurred in check()' "$RUNNER_TEMP/build-first.log" \
-                && grep -q 'ModuleNotFoundError' "$RUNNER_TEMP/build-first.log"; then
+            # The missing test dependency can surface on the first attempt or on the
+            # repaired one, so inspect every attempt's log.
+            if cat "$RUNNER_TEMP"/build-*.log 2>/dev/null | grep -q 'A failure occurred in check()' \
+                && cat "$RUNNER_TEMP"/build-*.log 2>/dev/null | grep -q 'ModuleNotFoundError'; then
               echo '::warning::check() needs test dependencies the recipe does not declare; rebuilding without it'
               printf '%s\n' 'The recipe does not declare a test dependency its check() imports, so the build ran without check().' >> "$INTAKE_NOTE_PATH"
               if SKIP_CHECK=1 build_candidate nocheck; then
