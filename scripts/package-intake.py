@@ -667,6 +667,9 @@ def main():
         raise SystemExit("latest release tag contains unsupported characters")
     version_format = "v-dash-to-dot" if tag.startswith("v") and "-" in tag[1:] else "v-strip"
     version = tag[1:].replace("-", ".") if version_format == "v-dash-to-dot" else tag[1:] if tag.startswith("v") else tag
+    # A tag can end in its own release number ("159.0.8154.58-2"), and Arch rejects
+    # a hyphen in pkgver, so the version and release are separated here.
+    tag_pkgver, tag_pkgrel = load_script_module("archive_layout", "archive_layout.py").release_pkgver(tag)
     if not NAME.fullmatch(version):
         raise SystemExit("release tag cannot be represented as a safe package version")
     archive_evidence = deb_evidence = tar_evidence = elf_evidence = None
@@ -747,7 +750,8 @@ def main():
                                        deb_evidence, launcher=launcher)
         elif tar_evidence:
             recipe = load_script_module("archive_layout", "archive_layout.py").render_archive_recipe(
-                pkgbase, version, repo, source_name, source, checksum, tar_evidence, elf_evidence)
+                pkgbase, tag_pkgver, repo, source_name, source, checksum, tar_evidence, elf_evidence,
+                pkgrel=tag_pkgrel)
         else:
             recipe = render_generic_recipe(pkgbase, version, repo, asset_name, source, checksum)
         (destination / "PKGBUILD").write_text(recipe[0], encoding="utf-8")
