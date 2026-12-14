@@ -254,7 +254,19 @@ DEBIAN_TO_ARCH_DEPENDENCIES = {
 }
 
 
-def summarize_deb_package(control_text, data_member, members, truncated=False):
+def desktop_exec_target(desktop_text):
+    """Resolve the absolute Exec= path a desktop entry launches, when there is one."""
+    for line in desktop_text.splitlines():
+        key, separator, value = line.partition("=")
+        if not separator or key.strip() != "Exec":
+            continue
+        command = value.strip().split()
+        if command and command[0].startswith("/"):
+            return command[0]
+    return ""
+
+
+def summarize_deb_package(control_text, data_member, members, truncated=False, desktop_text=""):
     control, key = {}, None
     for line in control_text.splitlines():
         if line.startswith((" ", "\t")) and key:
@@ -311,6 +323,7 @@ def summarize_deb_package(control_text, data_member, members, truncated=False):
         "notable_paths": notable[:40],
         "electron_bundle": any(path.endswith("resources/app.asar") for path in paths) or has_sandbox,
         "bundled_chrome_sandbox": has_sandbox,
+        "desktop_exec": desktop_exec_target(desktop_text),
     }
 
 
@@ -328,12 +341,18 @@ def inspect_deb_package(archive_path):
             ["bsdtar", "-xOf", str(Path(temporary) / control_member), "./control"], 64 * 1024)
         if control_truncated:
             raise ValueError("upstream .deb control metadata exceeded the inspection limit")
-        listing, data_truncated = bounded_command_output(
-            ["bsdtar", "-tf", str(Path(temporary) / data_member)], 1024 * 1024)
-    return summarize_deb_package(control, data_member, listing.splitlines(), truncated=data_truncated)
+        data_path = Path(temporary) / data_member
+        listing, data_truncated = bounded_command_output(["bsdtar", "-tf", str(data_path)], 1024 * 1024)
+        desktop_text = ""
+        entry = next((line.strip() for line in listing.splitlines()
+                      if line.strip().startswith("./usr/share/applications/") and line.strip().endswith(".desktop")), "")
+        if entry:
+            desktop_text, _ = bounded_command_output(["bsdtar", "-xOf", str(data_path), entry], 8 * 1024)
+    return summarize_deb_package(control, data_member, listing.splitlines(),
+                                 truncated=data_truncated, desktop_text=desktop_text)
 
 
-def render_deb_recipe(pkgbase, version, repo, source_name, source, checksum, deb_evidence):
+def render_deb_recipe(pkgbase, version, repo, source_name, source, checksum, deb_evidence, launcher=None):
     """Repackage a .deb payload so the package never ships the .deb itself."""
     control = deb_evidence["control"]
     description = one_line(control.get("description") or f"Candidate package for {pkgbase}")[:200]
@@ -365,7 +384,9 @@ def render_deb_recipe(pkgbase, version, repo, source_name, source, checksum, deb
         f"  for member in $(ar t \"$srcdir/{source_name}\" | grep '^data\\.tar'); do\n"
         f"    ar p \"$srcdir/{source_name}\" \"$member\" | bsdtar -xpf - -C \"$pkgdir\"\n"
         "  done\n"
-        "}\n"
+        + ("  install -d \"$pkgdir/usr/bin\"\n"
+           f"  ln -sf {shell_quote(launcher['target'])} \"$pkgdir/usr/bin/{launcher['name']}\"\n" if launcher else "")
+        + "}\n"
     )
     srcinfo_lines = [
         f"pkgbase = {pkgbase}",
@@ -403,7 +424,7 @@ def render_generic_recipe(pkgbase, version, repo, asset_name, source, checksum):
     return pkgbuild, srcinfo
 
 
-def render_arch_package_recipe(pkgbase, version, repo, source_name, source, checksum, archive_evidence):
+def render_arch_package_recipe(pkgbase, version, repo, source_name, source, checksum, archive_evidence, launcher=None):
     """Repackage a verified upstream Arch package instead of nesting its own metadata files.
 
     The source keeps a version-independent local file name so release updates only
@@ -441,7 +462,9 @@ def render_arch_package_recipe(pkgbase, version, repo, source_name, source, chec
     pkgbuild += (
         "\n\npackage() {\n"
         f"  bsdtar -xf \"$srcdir/{source_name}\" -C \"$pkgdir\" {excludes}\n"
-        "}\n"
+        + ("  install -d \"$pkgdir/usr/bin\"\n"
+           f"  ln -sf {shell_quote(launcher['target'])} \"$pkgdir/usr/bin/{launcher['name']}\"\n" if launcher else "")
+        + "}\n"
     )
     srcinfo_lines = [
         f"pkgbase = {pkgbase}",
@@ -490,6 +513,44 @@ def trim_elf_summary(summary, limit=8):
     if summary.get("available") is False:
         return {"available": False, "reason": summary.get("reason", "payload analysis unavailable")}
     return trimmed
+
+
+def launcher_for(archive_evidence, deb_evidence, elf_evidence, pkgbase):
+    """Describe a /usr/bin launcher when the payload ships no bin entry of its own.
+
+    Electron and .deb payloads often launch only through a desktop file. A command
+    name is part of the user-facing contract, so point one at the entry point the
+    payload already has instead of inventing a wrapper.
+    """
+    members = list((archive_evidence or {}).get("top_level_paths") or [])
+    members += list((archive_evidence or {}).get("notable_paths") or [])
+    members += list((deb_evidence or {}).get("notable_paths") or [])
+    if any(str(path).startswith("usr/bin/") for path in members):
+        return None
+    binaries = [item for item in ((elf_evidence or {}).get("binaries") or []) if isinstance(item, dict)]
+    executables = {"/" + str(item.get("path", "")).lstrip("/"): item for item in binaries}
+    exec_target = (deb_evidence or {}).get("desktop_exec", "")
+    if exec_target and exec_target in executables:
+        entry = executables[exec_target]
+    else:
+        helpers = ("chrome-sandbox", "chrome_crashpad_handler", "chrome-crashpad-handler", "app.asar")
+        app = pkgbase.removesuffix("-bin")
+        preferred = [item for item in binaries
+                     if Path(str(item.get("path", ""))).name in {app, app.removesuffix("-bin")}]
+        preferred = preferred or [item for item in binaries
+                                  if not any(marker in str(item.get("path", "")) for marker in helpers)
+                                  and not Path(str(item.get("path", ""))).name.startswith("lib")]
+        candidates = preferred or binaries
+        if not candidates:
+            return None
+        entry = min(candidates, key=lambda item: len(str(item.get("path", ""))))
+    target = "/" + str(entry["path"]).lstrip("/")
+    name = Path(target).name
+    if not name or name.startswith("lib") or name == pkgbase.removesuffix("-bin"):
+        name = pkgbase.removesuffix("-bin")
+    if not name or name == pkgbase:
+        return None
+    return {"name": name, "target": target}
 
 
 def artifact_ranking_note(result, requested):
@@ -645,10 +706,13 @@ def main():
             ])
     (destination / "package.toml").write_text("\n".join(metadata) + "\n", encoding="utf-8")
     if not aur_reference:
+        launcher = launcher_for(archive_evidence, deb_evidence, elf_evidence, pkgbase)
         if archive_evidence:
-            recipe = render_arch_package_recipe(pkgbase, version, repo, source_name, source, checksum, archive_evidence)
+            recipe = render_arch_package_recipe(pkgbase, version, repo, source_name, source, checksum,
+                                                archive_evidence, launcher=launcher)
         elif deb_evidence:
-            recipe = render_deb_recipe(pkgbase, version, repo, source_name, source, checksum, deb_evidence)
+            recipe = render_deb_recipe(pkgbase, version, repo, source_name, source, checksum,
+                                       deb_evidence, launcher=launcher)
         else:
             recipe = render_generic_recipe(pkgbase, version, repo, asset_name, source, checksum)
         (destination / "PKGBUILD").write_text(recipe[0], encoding="utf-8")
@@ -678,6 +742,7 @@ def main():
         "deb_package_evidence": deb_evidence,
         "elf_evidence": elf_evidence,
         "artifact_ranking": ranking,
+        "launcher": launcher,
     }
     while len(json.dumps(evidence, ensure_ascii=False)) > 15000:
         for key in ("readme_excerpt", "release_notes", "request_notes", "request_purpose"):
