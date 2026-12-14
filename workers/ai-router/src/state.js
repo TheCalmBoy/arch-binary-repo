@@ -145,9 +145,9 @@ export class RouterState {
     }
     const account = this.account(input.alias);
     if (!account) return json({ error: "analytics_unknown" }, 409);
-    if (account.observed_at < now - 120_000) return json({ error: "analytics_stale" }, 409);
+    if (account.observed_at < now - 120_000) return json({ error: "analytics_stale", observed_at: account.observed_at }, 409);
     if (account.total_neurons >= input.cap) return json({ error: "quota_exhausted" }, 409);
-    if (account.pending_baseline != null) return json({ error: "analytics_pending" }, 409);
+    if (account.pending_baseline != null) return json({ error: "analytics_pending", pending_since: account.pending_since ?? null, pending_baseline: account.pending_baseline }, 409);
     if (account.exhausted_until > now) return json({ error: "quota_exhausted" }, 409);
     if (account.in_flight) return json({ error: "account_busy" }, 409);
     this.ctx.storage.sql.exec(

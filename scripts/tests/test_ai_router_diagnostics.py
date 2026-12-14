@@ -21,11 +21,12 @@ class RouterFailureSummaryTests(unittest.TestCase):
             "model_output": "must not be printed",
         }
         summary = summarize_failure(payload, 503)
-        self.assertEqual(
-            summary,
+        self.assertTrue(summary.startswith(
             "AI router HTTP 503: all_accounts_unavailable; retryable=true; "
-            "accounts=account-1:network_uncertain,account-2:analytics_unavailable",
-        )
+            "accounts=account-1:network_uncertain,account-2:analytics_unavailable"
+        ))
+        self.assertIn("states: 1x analytics_unavailable, 1x network_uncertain", summary)
+        self.assertIn("guidance[analytics_unavailable]:", summary)
         self.assertNotIn("must not be printed", summary)
 
     def test_omits_unrecognized_values_instead_of_printing_them(self):
@@ -80,9 +81,61 @@ class RouterFailureSummaryTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 0, result.stderr)
             expected = "AI router HTTP 503: all_accounts_unavailable; retryable=true; accounts=account-1:analytics_pending"
-            self.assertEqual(details.read_text(encoding="utf-8").strip(), expected)
+            written = details.read_text(encoding="utf-8").strip()
+            self.assertTrue(written.startswith(expected), written)
+            self.assertIn("guidance[analytics_pending]:", written)
             self.assertIn(expected, summary.read_text(encoding="utf-8"))
             self.assertNotIn("must not be copied", summary.read_text(encoding="utf-8"))
+
+
+class GuidanceTests(unittest.TestCase):
+    def test_explains_a_parked_fleet_from_validated_states(self):
+        payload = {
+            "error": "all_accounts_unavailable",
+            "detail": "router prose that must not be echoed",
+            "hint": "hint prose that must not be echoed",
+            "next_utc_day_reset": "2026-12-14T00:00:00.000Z",
+            "retryable": True,
+            "accounts": [
+                {"account": "account-1", "error": "analytics_pending",
+                 "pending_since": "2026-12-13T22:00:00.000Z",
+                 "explain": "explain prose that must not be echoed"},
+                {"account": "account-2", "error": "analytics_pending",
+                 "pending_since": "2026-12-13T22:00:00.000Z"},
+            ],
+        }
+        summary = summarize_failure(payload, 503)
+        self.assertIn("states: 2x analytics_pending", summary)
+        self.assertIn("parked since: 2026-12-13T22:00:00.000Z", summary)
+        self.assertIn("next_utc_day_reset: 2026-12-14T00:00:00.000Z", summary)
+        self.assertIn("guidance[analytics_pending]: parked because a request outlived", summary)
+        self.assertNotIn("must not be echoed", summary)
+
+    def test_never_echoes_router_prose_or_unknown_states(self):
+        payload = {
+            "error": "all_accounts_unavailable",
+            "detail": "token sk-live-ABC123 second line",
+            "hint": "see https://internal.example/secret",
+            "next_utc_day_reset": "not-a-timestamp",
+            "accounts": [{"account": "account-1", "error": "totally_new_state",
+                          "pending_since": "yesterday", "explain": "sk-live-ABC123"}],
+        }
+        summary = summarize_failure(payload, 503)
+        for leaked in ("sk-live", "second line", "internal.example", "not-a-timestamp",
+                       "totally_new_state", "yesterday"):
+            self.assertNotIn(leaked, summary)
+
+    def test_reports_parking_timestamps_only_when_valid(self):
+        payload = {
+            "error": "all_accounts_unavailable",
+            "accounts": [{"account": "account-1", "error": "analytics_pending",
+                          "pending_since": "2026-12-13T22:00:00.000Z"},
+                         {"account": "account-2", "error": "account_busy",
+                          "pending_since": "nonsense"}],
+        }
+        summary = summarize_failure(payload, 503)
+        self.assertIn("parked since: 2026-12-13T22:00:00.000Z", summary)
+        self.assertNotIn("nonsense", summary)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Collect verifiable package intake evidence without executing upstream code."""
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -454,6 +455,81 @@ def render_arch_package_recipe(pkgbase, version, repo, source_name, source, chec
     return pkgbuild, "\n".join(srcinfo_lines) + "\n"
 
 
+def load_script_module(name, filename):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / filename)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"cannot load scripts/{filename}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def trim_elf_summary(summary, limit=8):
+    """Keep the ELF evidence small enough for the bounded router request."""
+    if not isinstance(summary, dict):
+        return {"available": False, "reason": "payload analysis returned no summary"}
+    entries = summary.get("elf_count", 0)
+    trimmed = {
+        "elf_count": entries,
+        "binaries": list(summary.get("binaries") or [])[:limit],
+        "needed": list(summary.get("needed") or [])[: limit * 2],
+        "bundled_libraries": list(summary.get("bundled_libraries") or [])[:limit],
+        "system_libraries": list(summary.get("system_libraries") or [])[:limit],
+        "unresolved": list(summary.get("unresolved") or [])[:limit],
+        "foreign_count": summary.get("foreign_count", 0),
+        "foreign_elves": list(summary.get("foreign_elves") or [])[:limit],
+    }
+    if summary.get("available") is False:
+        return {"available": False, "reason": summary.get("reason", "payload analysis unavailable")}
+    return trimmed
+
+
+def artifact_ranking_note(result, requested):
+    """Say so when the release ships something better than the requested asset."""
+    selected = (result or {}).get("selected") or {}
+    name = selected.get("name")
+    if not name or name == requested:
+        return None
+    reason = selected.get("reason") or "ranked higher"
+    return f"a higher-ranked artifact is available: {name} ({reason}); the request named {requested}"
+
+
+def extract_payload(archive_path, destination, deb_evidence=None):
+    if deb_evidence:
+        data_member = deb_evidence["data_member"]
+        inner = Path(destination) / "payload-data.tar"
+        with open(inner, "wb") as handle:
+            subprocess.run(["bsdtar", "-xOf", str(archive_path), data_member],
+                           stdout=handle, stderr=subprocess.DEVNULL, check=True, timeout=180)
+        subprocess.run(["bsdtar", "-xf", str(inner), "-C", str(destination)],
+                       check=True, capture_output=True, timeout=180)
+        inner.unlink(missing_ok=True)
+        return
+    subprocess.run(["bsdtar", "-xf", str(archive_path), "-C", str(destination),
+                    *[f"--exclude={member}" for member in ARCH_METADATA_MEMBERS]],
+                   check=True, capture_output=True, timeout=180)
+
+
+def inspect_payload_elves(archive_path, asset_size, deb_evidence=None, limit=256 * 1024 * 1024):
+    """Inventory payload binaries without unpacking anything the model would trust blindly."""
+    if asset_size > limit:
+        return {"available": False, "reason": f"asset exceeds the {limit // (1024 * 1024)} MiB ELF inspection limit"}
+    try:
+        module = load_script_module("inspect_elf", "inspect-elf.py")
+    except (OSError, ImportError) as error:
+        return {"available": False, "reason": f"ELF analyzer unavailable: {error}"}
+    with tempfile.TemporaryDirectory(prefix="elf-evidence-") as temporary:
+        try:
+            extract_payload(archive_path, temporary, deb_evidence)
+        except (OSError, subprocess.SubprocessError, subprocess.TimeoutExpired) as error:
+            return {"available": False, "reason": f"payload extraction failed: {error}"}
+        try:
+            summary = module.summarize_payload(temporary)
+        except (OSError, ValueError, subprocess.SubprocessError, subprocess.TimeoutExpired) as error:
+            return {"available": False, "reason": f"payload analysis failed: {error}"}
+    return trim_elf_summary(summary)
+
+
 def main():
     if len(sys.argv) != 2 or sys.argv[1] not in {"fields", "prepare-github"}:
         raise SystemExit("usage: package-intake.py fields|prepare-github")
@@ -503,7 +579,7 @@ def main():
     version = tag[1:].replace("-", ".") if version_format == "v-dash-to-dot" else tag[1:] if tag.startswith("v") else tag
     if not NAME.fullmatch(version):
         raise SystemExit("release tag cannot be represented as a safe package version")
-    archive_evidence = deb_evidence = None
+    archive_evidence = deb_evidence = elf_evidence = None
     with tempfile.TemporaryDirectory(prefix="package-intake-") as temporary:
         archive_path = Path(temporary) / asset_name
         checksum = hash_asset(asset["browser_download_url"], int(asset["size"]), archive_path)
@@ -519,6 +595,11 @@ def main():
                 raise SystemExit(f"could not safely inspect upstream .deb package: {error}") from error
             if (deb_evidence["control"].get("architecture") or "").lower() not in {"amd64", "x86_64", "all"}:
                 raise SystemExit("upstream .deb is not an x86_64 payload")
+        if (archive_evidence or deb_evidence
+                or re.search(r"\.(?:tar\.(?:gz|xz|zst|bz2)|tgz)$", asset_name)):
+            elf_evidence = inspect_payload_elves(
+                archive_path, int(asset["size"]), deb_evidence=deb_evidence
+            )
     checksum_asset = None
     for candidate in ("SHA256SUMS", "SHA256SUMS.txt", "sha256sums.txt", "checksums.txt", "checksums.sha256"):
         manifest_asset = next((item for item in release.get("assets", []) if item.get("name") == candidate), None)
@@ -564,6 +645,19 @@ def main():
             recipe = render_generic_recipe(pkgbase, version, repo, asset_name, source, checksum)
         (destination / "PKGBUILD").write_text(recipe[0], encoding="utf-8")
         (destination / ".SRCINFO").write_text(recipe[1], encoding="utf-8")
+    ranking = None
+    try:
+        ranked = load_script_module("select_artifact", "select-artifact.py").rank_assets(releases)
+        selected = ranked.get("selected") or {}
+        ranking = {
+            "requested": asset_name,
+            "selected": selected.get("name"),
+            "tier": selected.get("tier"),
+            "reason": selected.get("reason"),
+            "note": artifact_ranking_note(ranked, asset_name),
+        }
+    except (OSError, ValueError, ImportError, TypeError, subprocess.SubprocessError) as error:
+        ranking = {"available": False, "reason": f"artifact ranking unavailable: {error}"}
     evidence = {
         "repository": repo, "release_tag": tag, "release_name": str(release.get("name", ""))[:500],
         "release_notes": str(release.get("body", ""))[:5000], "asset_name": asset_name,
@@ -574,6 +668,8 @@ def main():
         "aur_recipe_reference_imported": aur_reference,
         "arch_package_evidence": archive_evidence,
         "deb_package_evidence": deb_evidence,
+        "elf_evidence": elf_evidence,
+        "artifact_ranking": ranking,
     }
     while len(json.dumps(evidence, ensure_ascii=False)) > 15000:
         for key in ("readme_excerpt", "release_notes", "request_notes", "request_purpose"):
