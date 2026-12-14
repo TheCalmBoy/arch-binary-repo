@@ -1,0 +1,6 @@
+pkgbase = "python-playwright-captcha"
+source = "aur"
+aur_pkgbase = "python-playwright-captcha"
+acquisition = "aur-recipe"
+build_method = "source_build"
+source_origin = "aur"
