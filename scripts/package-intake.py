@@ -545,8 +545,6 @@ def main():
     pkgbase = request["pkgbase"]
     if not NAME.fullmatch(pkgbase):
         raise SystemExit("invalid package name")
-    if not pkgbase.endswith("-bin"):
-        raise SystemExit("package name must end in -bin")
     if request["source_type"] == "AUR package":
         aur = request["aur_name"] or pkgbase
         if not NAME.fullmatch(aur) or aur != pkgbase:
@@ -555,6 +553,8 @@ def main():
         return
     if request["source_type"] != "GitHub release asset":
         raise SystemExit("choose AUR package or GitHub release asset")
+    if not pkgbase.endswith("-bin"):
+        raise SystemExit("package name must end in -bin for an upstream binary release")
     repo, asset_name = request["github_repo"], request["release_asset"]
     if not REPO.fullmatch(repo):
         raise SystemExit("GitHub repository must be owner/repository")

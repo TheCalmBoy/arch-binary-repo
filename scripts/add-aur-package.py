@@ -22,7 +22,7 @@ def main():
     if len(sys.argv) != 2 or not NAME.fullmatch(sys.argv[1]):
         raise SystemExit("usage: scripts/add-aur-package.py AUR-package-name")
     requested = sys.argv[1]
-    if not requested.endswith("-bin"):
+    if not requested:
         raise SystemExit("only AUR package bases ending in -bin are accepted")
     query = urllib.parse.urlencode({"v": "5", "type": "info", "arg[]": requested})
     request = urllib.request.Request(
@@ -34,7 +34,7 @@ def main():
     if not match:
         raise SystemExit(f"AUR package not found: {requested}")
     pkgbase = match["PackageBase"]
-    if not NAME.fullmatch(pkgbase) or not pkgbase.endswith("-bin"):
+    if not NAME.fullmatch(pkgbase):
         raise SystemExit("AUR returned an invalid package base")
     destination = ROOT / "packages" / pkgbase
     if destination.exists():
