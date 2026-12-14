@@ -160,18 +160,37 @@ jobs:
         run: |
           set -euo pipefail
           build_candidate() {
-            local preflight="$RUNNER_TEMP/package-preflight-$1"
+            local attempt="$1"
+            local preflight="$RUNNER_TEMP/package-preflight-$attempt"
             mkdir -p "$preflight/packages/$PKGBASE" "$preflight/scripts"
             cp -a "packages/$PKGBASE/." "$preflight/packages/$PKGBASE/"
             cp scripts/build-package.sh scripts/validate-package.py "$preflight/scripts/"
             docker run --rm --pull=always \
               --volume "$preflight:/workspace" --workdir /workspace \
               --env GITHUB_WORKSPACE=/workspace \
-              archlinux:base-devel bash scripts/build-package.sh "$PKGBASE"
+              archlinux:base-devel bash scripts/build-package.sh "$PKGBASE" 2>&1 \
+              | tee "$RUNNER_TEMP/build-$attempt.log"
           }
+          source_build=false
+          grep -q 'build_method = "source_build"' "packages/$PKGBASE/package.toml" && source_build=true
+
           if build_candidate first; then
             exit 0
           fi
+
+          if [[ "$source_build" == "true" ]]; then
+            if python3 scripts/repair-build-failure.py "$PKGBASE" "$RUNNER_TEMP/build-first.log" \
+                > "$RUNNER_TEMP/build-repair.json" 2>&1; then
+              echo "::warning::known build failure repaired: $(cat "$RUNNER_TEMP/build-repair.json")"
+              printf 'Build repair applied: %s\n' "$(cat "$RUNNER_TEMP/build-repair.json")" >> "$INTAKE_NOTE_PATH"
+              if build_candidate repaired; then
+                exit 0
+              fi
+            fi
+            echo 'the source build failed and no known repair applies' >&2
+            exit 1
+          fi
+
           if [[ ! -d "$RUNNER_TEMP/deterministic-recipe" ]]; then
             echo 'the candidate failed to build and no deterministic fallback is available' >&2
             exit 1
