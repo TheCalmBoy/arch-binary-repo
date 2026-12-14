@@ -1,0 +1,30 @@
+name: Check AI router status
+
+# "Why is the AI not helping?" should be one click, not a dig through Worker logs.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  status:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read per-account router state
+        env:
+          AI_ROUTER_URL: ${{ vars.AI_ROUTER_URL }}
+          AI_ROUTER_AUTH: ${{ secrets.AI_ROUTER_AUTH }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${AI_ROUTER_URL:-}" || -z "${AI_ROUTER_AUTH:-}" ]]; then
+            echo "router url or auth is not configured"; exit 1
+          fi
+          response=$(curl -sS --max-time 30 -H "Authorization: Bearer $AI_ROUTER_AUTH" "$AI_ROUTER_URL/v1/status")
+          printf '%s\n' "$response"
+          printf '```json\n%s\n```\n' "$response" >> "$GITHUB_STEP_SUMMARY"
+          healthy=$(printf '%s' "$response" | grep -c '"status":"available"' || true)
+          echo "accounts available: $healthy"
+          if [[ "$healthy" = "0" ]]; then
+            echo "::warning::no account is available; every request will fall back to the deterministic recipe"
+          fi
