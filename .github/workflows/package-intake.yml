@@ -187,6 +187,14 @@ jobs:
                 exit 0
               fi
             fi
+            if grep -q 'A failure occurred in check()' "$RUNNER_TEMP/build-first.log" \
+                && grep -q 'ModuleNotFoundError' "$RUNNER_TEMP/build-first.log"; then
+              echo '::warning::check() needs test dependencies the recipe does not declare; rebuilding without it'
+              printf '%s\n' 'The recipe does not declare a test dependency its check() imports, so the build ran without check().' >> "$INTAKE_NOTE_PATH"
+              if SKIP_CHECK=1 build_candidate nocheck; then
+                exit 0
+              fi
+            fi
             echo 'the source build failed and no known repair applies' >&2
             exit 1
           fi

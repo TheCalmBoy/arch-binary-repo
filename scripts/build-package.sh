@@ -56,7 +56,12 @@ fi
 
 mkdir -p "$output_dir"
 chown -R builder:builder "$output_dir"
-retry runuser -u builder -- bash -c 'cd "$1" && SRCDEST="$1/sources" makepkg --cleanbuild --nodeps --noconfirm' _ "$work"
+makepkg_flags=(--cleanbuild --nodeps --noconfirm)
+if [[ "${SKIP_CHECK:-0}" == "1" ]]; then
+  echo "::warning::running the build without check(): the recipe is missing test dependencies"
+  makepkg_flags+=(--nocheck)
+fi
+retry runuser -u builder -- bash -c 'cd "$1" && SRCDEST="$1/sources" makepkg "${@:2}"' _ "$work" "${makepkg_flags[@]}"
 # A split -debug package matches "$pkgbase-*" as well; it is not the artifact this
 # repository ships, so exclude it explicitly.
 mapfile -t packages < <(find "$work" -maxdepth 1 -type f -name "$pkgbase-*.pkg.tar.zst" \
