@@ -1,3 +1,5 @@
+import { PENDING_EXPIRY_MS, isPendingExpired } from "./pending-expiry.mjs";
+
 const SQL = `
 CREATE TABLE IF NOT EXISTS accounts (
   alias TEXT PRIMARY KEY,
@@ -103,8 +105,9 @@ export class RouterState {
     const newUsageDay = Boolean(previous?.usage_day && previous.usage_day !== input.utc_day);
     const flightBaseline = newUsageDay ? 0 : previous?.total_neurons ?? 0;
     const flightObserved = Boolean(staleFlight && input.total_neurons > flightBaseline);
-    let pendingBaseline = newUsageDay ? null : previous?.pending_baseline ?? null;
-    let pendingSince = newUsageDay ? null : previous?.pending_since ?? null;
+    const pendingExpired = isPendingExpired(previous, now);
+    let pendingBaseline = (newUsageDay || pendingExpired) ? null : previous?.pending_baseline ?? null;
+    let pendingSince = (newUsageDay || pendingExpired) ? null : previous?.pending_since ?? null;
     if (pendingBaseline != null && input.total_neurons > pendingBaseline) {
       pendingBaseline = null;
       pendingSince = null;
@@ -147,7 +150,9 @@ export class RouterState {
     if (!account) return json({ error: "analytics_unknown" }, 409);
     if (account.observed_at < now - 120_000) return json({ error: "analytics_stale", observed_at: account.observed_at }, 409);
     if (account.total_neurons >= input.cap) return json({ error: "quota_exhausted" }, 409);
-    if (account.pending_baseline != null) return json({ error: "analytics_pending", pending_since: account.pending_since ?? null, pending_baseline: account.pending_baseline }, 409);
+    if (account.pending_baseline != null && !isPendingExpired(account, now)) {
+      return json({ error: "analytics_pending", pending_since: account.pending_since ?? null, pending_baseline: account.pending_baseline }, 409);
+    }
     if (account.exhausted_until > now) return json({ error: "quota_exhausted" }, 409);
     if (account.in_flight) return json({ error: "account_busy" }, 409);
     this.ctx.storage.sql.exec(
