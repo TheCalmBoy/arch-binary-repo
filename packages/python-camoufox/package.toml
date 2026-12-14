@@ -1,0 +1,6 @@
+pkgbase = "python-camoufox"
+source = "aur"
+aur_pkgbase = "python-camoufox"
+acquisition = "aur-recipe"
+build_method = "source_build"
+source_origin = "aur"
