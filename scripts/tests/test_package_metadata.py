@@ -7,6 +7,7 @@ sys.path.insert(0, str(SCRIPTS))
 from package_metadata import (  # noqa: E402
     detect_build_method,
     detect_source_origin,
+    enforce_naming,
     provenance_toml_lines,
     resolve_provenance,
 )
@@ -116,6 +117,24 @@ class ProvenanceTests(unittest.TestCase):
         self.assertEqual(detect_source_origin("aur-recipe"), "aur")
         self.assertEqual(detect_source_origin("github-source"), "github_release")
         self.assertEqual(detect_source_origin("unheard-of"), "unknown")
+
+
+class NamingRuleTests(unittest.TestCase):
+    def test_upstream_binary_packages_must_end_in_bin(self):
+        enforce_naming("upstream_binary", "tool-bin")
+        for name in ("tool", "tool-debug"):
+            with self.subTest(pkgbase=name):
+                with self.assertRaisesRegex(ValueError, "must end in -bin"):
+                    enforce_naming("upstream_binary", name)
+
+    def test_source_builds_keep_their_real_name(self):
+        enforce_naming("source_build", "python-uuid7")
+        enforce_naming("source_build", "graftcp")
+        enforce_naming("source_build", "tool-bin")
+
+    def test_unknown_modes_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "unsupported build_method"):
+            enforce_naming("compiled", "tool")
 
 
 class CatalogueProvenanceTests(unittest.TestCase):

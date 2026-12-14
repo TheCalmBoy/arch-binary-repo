@@ -58,6 +58,14 @@ def resolve_provenance(data, pkgbuild):
     return build_method, source_origin
 
 
+def enforce_naming(build_method, pkgbase):
+    """-bin marks an upstream binary repack; a source build keeps its real name."""
+    if build_method not in BUILD_METHODS:
+        raise ValueError(f"unsupported build_method {build_method!r}")
+    if build_method == "upstream_binary" and not pkgbase.endswith("-bin"):
+        raise ValueError(f"{pkgbase}: upstream binary packages must end in -bin")
+
+
 def provenance_toml_lines(build_method, source_origin):
     if build_method not in BUILD_METHODS or source_origin not in SOURCE_ORIGINS:
         raise ValueError("invalid provenance")

@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from package_metadata import resolve_provenance  # noqa: E402
+from package_metadata import enforce_naming, resolve_provenance  # noqa: E402
 PACKAGES = ROOT / "packages"
 NAME = re.compile(r"^[A-Za-z0-9@._+-]+$")
 
@@ -32,8 +32,7 @@ def catalog():
         data = tomllib.loads(descriptor.read_text(encoding="utf-8"))
         pkgbase = data.get("pkgbase")
         source = data.get("source")
-        if (folder.name != pkgbase or not isinstance(pkgbase, str) or not NAME.fullmatch(pkgbase)
-                or not pkgbase.endswith("-bin")):
+        if (folder.name != pkgbase or not isinstance(pkgbase, str) or not NAME.fullmatch(pkgbase)):
             raise ValueError(f"{folder.name}: directory and pkgbase must match and end in -bin")
         if source not in {"aur", "custom"}:
             raise ValueError(f"{pkgbase}: source must be 'aur' or 'custom'")
@@ -51,12 +50,13 @@ def catalog():
             key, separator, value = line.partition("=")
             if separator and key.strip() == "pkgname":
                 name = value.strip()
-                if not NAME.fullmatch(name) or not name.endswith("-bin") or name in package_names:
+                if not NAME.fullmatch(name) or name in package_names:
                     raise ValueError(f"{pkgbase}: package name must be unique and end in -bin: {name!r}")
                 package_names.add(name)
         if not any(line.partition("=")[0].strip() == "pkgname" for line in srcinfo_lines):
             raise ValueError(f"{pkgbase}: .SRCINFO declares no pkgname")
         build_method, source_origin = resolve_provenance(data, recipe.read_text(encoding="utf-8"))
+        enforce_naming(build_method, pkgbase)
         result.append({"pkgbase": pkgbase, "source": source,
                        "build_method": build_method, "source_origin": source_origin})
     return result
