@@ -1,0 +1,6 @@
+pkgbase = "euphonica"
+source = "aur"
+aur_pkgbase = "euphonica"
+acquisition = "aur-recipe"
+build_method = "source_build"
+source_origin = "aur"
