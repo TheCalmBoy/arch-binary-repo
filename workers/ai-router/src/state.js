@@ -113,8 +113,13 @@ export class RouterState {
       pendingSince = null;
     }
     if (staleFlight) {
-      pendingBaseline = flightObserved ? null : flightBaseline;
-      pendingSince = flightObserved ? null : now;
+      // Keep the original start of an existing doubt window. Re-stamping it on
+      // every snapshot means the expiry in isPendingExpired can never elapse,
+      // because status polling itself keeps the account parked forever.
+      pendingBaseline = flightObserved ? null : previous?.pending_baseline ?? flightBaseline;
+      pendingSince = flightObserved
+        ? null
+        : previous?.pending_baseline != null ? previous.pending_since ?? now : now;
     }
     this.ctx.storage.sql.exec(
       `UPDATE accounts SET total_neurons=?, usage_day=?, observed_at=?, pending_baseline=?, pending_since=?,
