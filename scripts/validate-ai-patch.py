@@ -7,6 +7,7 @@ import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import package_metadata  # noqa: E402
 import rationale as why  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,7 +35,7 @@ def main():
     pkgbase, response_path = sys.argv[1:3]
     review = len(sys.argv) == 4 and sys.argv[3] == "--review"
     evidence_path = Path(sys.argv[3]) if len(sys.argv) == 4 and not review else None
-    if not re.fullmatch(r"[A-Za-z0-9@._+-]{1,64}", pkgbase) or not pkgbase.endswith("-bin"):
+    if not re.fullmatch(r"[A-Za-z0-9@._+-]{1,64}", pkgbase):
         raise SystemExit("invalid package base")
     response = json.loads(Path(response_path).read_text(encoding="utf-8"))
     if response.get("status") != "ok" or not isinstance(response.get("changes"), list):
@@ -94,6 +95,11 @@ def main():
         raise SystemExit(f"invalid package.toml: {error}") from error
     if metadata.get("pkgbase") != pkgbase:
         raise SystemExit("package.toml pkgbase does not match the requested package")
+    try:
+        # -bin marks an upstream binary repack; a source build keeps its real name.
+        package_metadata.enforce_naming(metadata.get("build_method"), pkgbase)
+    except (ValueError, TypeError) as error:
+        raise SystemExit(f"package naming does not match its build method: {error}") from error
     srcinfo = staged[".SRCINFO"].decode("utf-8")
     if not any(line.partition("=")[0].strip() == "pkgbase" and line.partition("=")[2].strip() == pkgbase for line in srcinfo.splitlines()):
         raise SystemExit(".SRCINFO pkgbase does not match the requested package")
