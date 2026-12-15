@@ -1,0 +1,5 @@
+pkgbase = "aether-bin"
+source = "custom"
+acquisition = "upstream-binary"
+build_method = "upstream_binary"
+source_origin = "github_release"

@@ -1,0 +1,28 @@
+pkgname='aether-bin'
+pkgver='2.5.0'
+pkgrel=1
+pkgdesc='Upstream aether binary repackaged for Arch Linux'
+arch=('x86_64')
+url='https://github.com/CluvexStudio/Aether'
+license=('custom')
+depends=('gcc-libs' 'glibc')
+source=('aether-bin.tar.gz::https://github.com/CluvexStudio/Aether/releases/download/v2.5.0/aether-linux-x86_64.tar.gz')
+sha256sums=('9568f2a608bc8807edd8e9730199905748b45cf4751d460570fa99045db74ca3')
+noextract=('aether-bin.tar.gz')
+options=('!strip' '!debug')
+
+package() {
+  install -d "$pkgdir/opt/aether-bin"
+  bsdtar -xf "$srcdir/aether-bin.tar.gz" -C "$pkgdir/opt/aether-bin"
+  install -d "$pkgdir/usr/bin"
+  ln -sf '/opt/aether-bin/aether' "$pkgdir/usr/bin/aether"
+  install -d "$pkgdir/usr/share/applications"
+  cat > "$pkgdir/usr/share/applications/aether.desktop" <<'DESKTOP'
+[Desktop Entry]
+Name=aether
+Exec=/usr/bin/aether %U
+Terminal=false
+Type=Application
+Categories=Network;WebBrowser;
+DESKTOP
+}
