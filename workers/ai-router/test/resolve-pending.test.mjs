@@ -68,3 +68,10 @@ test("a clean observation leaves an unparked account unparked", () => {
   assert.equal(resolved.pendingBaseline, null);
   assert.equal(resolved.pendingSince, null);
 });
+
+test("the doubt window is short enough to recover within a run", () => {
+  // A 45-minute park turned one dead request into a fleet-wide outage for the
+  // rest of the day. The window only has to cover the usage-counter lag.
+  assert.ok(PENDING_EXPIRY_MS <= 10 * 60 * 1000, `expiry is ${PENDING_EXPIRY_MS}ms`);
+  assert.ok(PENDING_EXPIRY_MS >= 60 * 1000, "expiry must exceed the counter lag");
+});
