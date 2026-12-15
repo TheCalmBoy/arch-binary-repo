@@ -37,8 +37,13 @@ jobs:
         with:
           persist-credentials: false
       - id: catalog
+        env:
+          REPO_BASE_URL: ${{ vars.REPO_BASE_URL || format('https://github.com/{0}/releases/download/{1}', github.repository, vars.REPO_RELEASE_TAG || 'repository') }}
+          FORCE_BUILD: ${{ inputs.force || false }}
         run: |
-          matrix="$(python3 scripts/catalog.py matrix)"
+          # Only packages that actually need a build reach the matrix; otherwise a
+          # push creates one job per package that only prints "unchanged; skipping".
+          matrix="$(python3 scripts/build-matrix.py "$REPO_BASE_URL" "$FORCE_BUILD")"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
           echo "has_packages=$(python3 -c 'import json,sys; print(str(bool(json.load(sys.stdin)["include"])).lower())' <<< "$matrix")" >> "$GITHUB_OUTPUT"
 
