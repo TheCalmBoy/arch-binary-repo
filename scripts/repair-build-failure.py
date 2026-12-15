@@ -12,13 +12,16 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rationale as why  # noqa: E402
+import repairs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-OPTIONS_LINE = re.compile(r"(?m)^options=\((.*)\)[ \t]*$")
-MAKEDEPENDS_LINE = re.compile(r"(?m)^makedepends=\((.*)\)[ \t]*$")
-ARCH_LINE = re.compile(r"(?m)^arch=\([^\n]*\)$")
-PKGREL_LINE = re.compile(r"(?m)^pkgrel=[^\n]*$")
-SRCINFO_OPTIONS = re.compile(r"(?m)^\toptions = .*$")
+from recipe_edits import (  # noqa: E402,F401  (re-exported for the tests)
+    add_build_option,
+    add_makedepend,
+    add_srcinfo_makedepend,
+    add_srcinfo_option,
+)
+
 
 REPAIRS = (
     (
@@ -44,68 +47,6 @@ def matched_repair(build_log):
         if any(signature in build_log for signature in signatures):
             return kind, value, explanation
     return None, "", ""
-
-
-def _bare_option(item):
-    return item.strip("'\"")
-
-
-def add_build_option(pkgbuild, option):
-    """Add an option to the PKGBUILD options array, returning (text, changed)."""
-    match = OPTIONS_LINE.search(pkgbuild)
-    if match:
-        items = match.group(1).split()
-        if any(_bare_option(item) == option for item in items):
-            return pkgbuild, False
-        quoted = any(item.startswith(("'", '"')) for item in items) or not items
-        rendered = f"'{option}'" if quoted else option
-        replacement = f"options=({' '.join(items + [rendered])})"
-        return pkgbuild[: match.start()] + replacement + pkgbuild[match.end() :], True
-    for anchor in (ARCH_LINE, PKGREL_LINE):
-        match = anchor.search(pkgbuild)
-        if match:
-            insertion = f"\noptions=('{option}')"
-            return pkgbuild[: match.end()] + insertion + pkgbuild[match.end() :], True
-    raise ValueError("PKGBUILD has no arch= or pkgrel= line to anchor an options array")
-
-
-def add_makedepend(pkgbuild, package):
-    """Append a build dependency, creating the array when the recipe has none."""
-    match = MAKEDEPENDS_LINE.search(pkgbuild)
-    if match:
-        items = match.group(1).split()
-        if any(_bare_option(item) == package for item in items):
-            return pkgbuild, False
-        quoted = any(item.startswith(("'", '"')) for item in items) or not items
-        rendered = f"'{package}'" if quoted else package
-        replacement = f"makedepends=({' '.join(items + [rendered])})"
-        return pkgbuild[: match.start()] + replacement + pkgbuild[match.end() :], True
-    for anchor in (ARCH_LINE, PKGREL_LINE):
-        match = anchor.search(pkgbuild)
-        if match:
-            insertion = f"\nmakedepends=('{package}')"
-            return pkgbuild[: match.end()] + insertion + pkgbuild[match.end() :], True
-    raise ValueError("PKGBUILD has no arch= or pkgrel= line to anchor makedepends")
-
-
-def add_srcinfo_makedepend(srcinfo, package):
-    if any(line.strip() == f"makedepends = {package}" for line in srcinfo.splitlines()):
-        return srcinfo, False
-    match = re.search(r"(?m)^\tarch = [^\n]*$", srcinfo)
-    if not match:
-        raise ValueError(".SRCINFO has no arch field to anchor makedepends")
-    return srcinfo[: match.end()] + f"\n\tmakedepends = {package}" + srcinfo[match.end() :], True
-
-
-def add_srcinfo_option(srcinfo, option):
-    """Keep .SRCINFO in step with the PKGBUILD options array."""
-    field = f"\toptions = {option}"
-    if any(line.strip() == f"options = {option}" for line in srcinfo.splitlines()):
-        return srcinfo, False
-    match = re.search(r"(?m)^\tarch = [^\n]*$", srcinfo)
-    if not match:
-        raise ValueError(".SRCINFO has no arch field to anchor options")
-    return srcinfo[: match.end()] + "\n" + field + srcinfo[match.end() :], True
 
 
 def record_rationale(pkgbase, kind, value, explanation):
@@ -154,6 +95,10 @@ def repair(pkgbase, build_log):
     pkgbuild_path.write_text(pkgbuild, encoding="utf-8")
     srcinfo_path.write_text(srcinfo, encoding="utf-8")
     record_rationale(pkgbase, kind, value, explanation)
+    try:
+        repairs.record(folder, kind, value, explanation)
+    except (OSError, repairs.RepairError):
+        pass
     return {"repaired": True, "kind": kind, "value": value, "reason": explanation}
 
 

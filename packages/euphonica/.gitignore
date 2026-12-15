@@ -4,3 +4,5 @@
 !PKGBUILD
 !package.toml
 !RATIONALE.md
+!repairs.toml
+!.snapshot.sha256

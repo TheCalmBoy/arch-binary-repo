@@ -1,0 +1,8 @@
+# Repairs this repository applies on top of the upstream recipe.
+# Re-applied automatically whenever an AUR refresh replaces the recipe.
+# Remove an entry once upstream carries the same change.
+
+[[repair]]
+kind = "option"
+value = "!lto"
+reason = "the toolchain cannot link objects built with LTO (Go cgo rejects .gnu.debuglto_ sections); this package must build without LTO"

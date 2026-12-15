@@ -11,7 +11,14 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from aur_snapshot import OWNED_FILES, unignore  # noqa: E402
+import repairs  # noqa: E402
+from aur_snapshot import (  # noqa: E402
+    OWNED_FILES,
+    read_lock,
+    snapshot_fingerprint,
+    unignore,
+    write_lock,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ROOT / "packages"
@@ -63,10 +70,19 @@ def main():
             # Our own files are not part of the snapshot: keep them out of the
             # comparison and out of the wipe, or every refresh would delete the
             # recipe's reasoning history.
-            current = files_below(folder, set(OWNED_FILES))
             incoming = files_below(checkout, {".git"})
-            if current == incoming:
+            fingerprint = snapshot_fingerprint(incoming)
+            lock = read_lock(folder)
+            if lock is not None and lock == fingerprint:
+                # Upstream is unchanged; only make sure our own files survive.
                 unignore(folder)
+                repairs.apply(folder)
+                continue
+            # No fingerprint yet (older package): fall back to a byte comparison.
+            if lock is None and files_below(folder, set(OWNED_FILES)) == incoming:
+                write_lock(folder, fingerprint)
+                unignore(folder)
+                repairs.apply(folder)
                 continue
             for path in folder.iterdir():
                 if path.name in OWNED_FILES:
@@ -77,6 +93,12 @@ def main():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(checkout / name, target)
             unignore(folder)
+            # Repairs are part of the package, so they are re-applied to the
+            # fresh snapshot instead of being lost with the old recipe.
+            reapplied = repairs.apply(folder)
+            if reapplied:
+                print(f"{pkgbase}: re-applied {', '.join(reapplied)}", file=sys.stderr)
+            write_lock(folder, fingerprint)
             changed.append(pkgbase)
     print("\n".join(changed))
 

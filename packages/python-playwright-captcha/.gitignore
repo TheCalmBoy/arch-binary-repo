@@ -5,3 +5,5 @@ pkg
 src
 !package.toml
 !RATIONALE.md
+!repairs.toml
+!.snapshot.sha256
