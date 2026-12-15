@@ -9,6 +9,7 @@ inherits: `package.toml` describes release tracking, and `RATIONALE.md` records
 why the recipe looks the way it does. Editing a reason must not force a rebuild.
 """
 import hashlib
+import sys
 import json
 import time
 import tomllib
@@ -18,7 +19,12 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OWNED_FILES = {"package.toml", "RATIONALE.md"}
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from aur_snapshot import OWNED_FILES as _OWNED  # noqa: E402
+
+# One list, shared with the importer and the refresh: these files describe the
+# package but are not part of the build, so editing one must not rebuild it.
+OWNED_FILES = set(_OWNED)
 
 
 def recipe_digest(folder):
@@ -27,6 +33,21 @@ def recipe_digest(folder):
     digest = hashlib.sha256()
     for path in sorted(folder.rglob("*")):
         if path.is_file() and path.name not in OWNED_FILES:
+            relative = path.relative_to(folder).as_posix()
+            digest.update(relative.encode("utf-8") + b"\0" + path.read_bytes())
+    return digest.hexdigest()
+
+
+def legacy_digest(folder):
+    """The digest used before owned files were excluded from the hash.
+
+    Published hashes were written with it, so a package that only differs by the
+    new files must not look like a recipe change.
+    """
+    folder = Path(folder)
+    digest = hashlib.sha256()
+    for path in sorted(folder.rglob("*")):
+        if path.is_file() and path.name != "package.toml":
             relative = path.relative_to(folder).as_posix()
             digest.update(relative.encode("utf-8") + b"\0" + path.read_bytes())
     return digest.hexdigest()
@@ -77,7 +98,8 @@ def needs_build(pkgbase, base_url, force=False, entries=None):
     current = [item for item in entries if item.get("pkgbase") == pkgbase]
     if not current:
         return True, "not published yet"
-    if not all(item.get("recipe_hash") == expected for item in current):
+    published = {item.get("recipe_hash") for item in current}
+    if expected not in published and legacy_digest(folder) not in published:
         return True, "recipe changed"
     if data.get("source") == "aur":
         aur_name = current[0].get("name") or data.get("aur_pkgbase")

@@ -1,0 +1,8 @@
+# Repairs this repository applies on top of the upstream recipe.
+# Re-applied automatically whenever an AUR refresh replaces the recipe.
+# Remove an entry once upstream carries the same change.
+
+[[repair]]
+kind = "makedepends"
+value = "python-setuptools"
+reason = "python-build runs with --no-isolation, so the setuptools backend must be installed; the recipe omits it from makedepends"
