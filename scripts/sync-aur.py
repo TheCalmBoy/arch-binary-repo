@@ -4,10 +4,14 @@
 import shutil
 import re
 import subprocess
+import sys
 import tempfile
 import tomllib
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from aur_snapshot import OWNED_FILES, unignore  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ROOT / "packages"
@@ -56,18 +60,23 @@ def main():
                     time.sleep(2**attempt)
             if (checkout / "package.toml").exists():
                 raise SystemExit(f"AUR snapshot contains reserved metadata file package.toml: {pkgbase}")
-            current = files_below(folder, {"package.toml"})
+            # Our own files are not part of the snapshot: keep them out of the
+            # comparison and out of the wipe, or every refresh would delete the
+            # recipe's reasoning history.
+            current = files_below(folder, set(OWNED_FILES))
             incoming = files_below(checkout, {".git"})
             if current == incoming:
+                unignore(folder)
                 continue
             for path in folder.iterdir():
-                if path.name == "package.toml":
+                if path.name in OWNED_FILES:
                     continue
                 shutil.rmtree(path) if path.is_dir() else path.unlink()
             for name in incoming:
                 target = folder / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(checkout / name, target)
+            unignore(folder)
             changed.append(pkgbase)
     print("\n".join(changed))
 

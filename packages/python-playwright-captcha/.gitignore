@@ -3,3 +3,5 @@
 *.zst
 pkg
 src
+!package.toml
+!RATIONALE.md

@@ -4,7 +4,6 @@ pkgbase = graftcp
 	pkgrel = 1
 	url = https://github.com/hmgle/graftcp
 	arch = x86_64
-	options = !lto
 	license = GPL-3.0-or-later
 	makedepends = go
 	makedepends = gcc
