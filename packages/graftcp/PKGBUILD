@@ -5,7 +5,6 @@ pkgver=0.11.1
 pkgrel=1
 pkgdesc="A flexible tool for redirecting a program's TCP, UDP, and DNS traffic to SOCKS5 or HTTP proxies."
 arch=('x86_64')
-options=('!lto')
 url="https://github.com/hmgle/graftcp"
 license=('GPL-3.0-or-later')
 depends=('glibc')

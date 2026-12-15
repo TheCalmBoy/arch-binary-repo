@@ -12,21 +12,11 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from aur_snapshot import unignore  # noqa: E402
 from package_metadata import detect_build_method, detect_source_origin  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = re.compile(r"^[A-Za-z0-9@._+-]+$")
-
-
-def unignore(destination, *names):
-    """Make sure our files survive a whitelist .gitignore from the snapshot."""
-    ignore = destination / ".gitignore"
-    if not ignore.is_file() or ignore.is_symlink():
-        return
-    lines = ignore.read_text(encoding="utf-8").splitlines()
-    additions = [f"!{name}" for name in names if f"!{name}" not in lines]
-    if additions:
-        ignore.write_text("\n".join(lines + additions) + "\n", encoding="utf-8")
 
 
 def main():
