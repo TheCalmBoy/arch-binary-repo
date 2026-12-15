@@ -2,7 +2,9 @@
 // snapshot shows the spend. When the provider never reports it (a deadline, a
 // connection that died before the call), nothing advances the counter and the
 // account stays parked until the UTC day rolls over. Expire the doubt instead.
-export const PENDING_EXPIRY_MS = 45 * 60 * 1000;
+// Long enough to cover the provider's usage-counter lag, short enough that a
+// request that died without billing does not park an account for the day.
+export const PENDING_EXPIRY_MS = 3 * 60 * 1000;
 
 export function isPendingExpired(account, now, expiry = PENDING_EXPIRY_MS) {
   if (!account || account.pending_baseline == null || account.pending_since == null) {

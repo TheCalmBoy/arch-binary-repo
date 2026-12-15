@@ -1,4 +1,4 @@
-import { isPendingExpired } from "./pending-expiry.mjs";
+import { PENDING_EXPIRY_MS, isPendingExpired } from "./pending-expiry.mjs";
 import { RouterState } from "./state.js";
 import {
   ANALYTICS_SCAN_MAX_MS,
@@ -451,7 +451,9 @@ async function accountStatus(env) {
         status,
         explain: explainAccountError(status, row.pending_since),
         pending_since: row.pending_since ?? null,
-        parked_until: row.pending_baseline != null && !pendingExpired ? utcResetIso() : null,
+        parked_until: row.pending_baseline != null && !pendingExpired && row.pending_since != null
+          ? new Date(row.pending_since + PENDING_EXPIRY_MS).toISOString()
+          : null,
         used_neurons: usage.total,
         remaining_neurons: Math.max(0, cap - usage.total),
         daily_cap_neurons: cap,
