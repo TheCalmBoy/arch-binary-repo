@@ -25,7 +25,8 @@ def main():
             needed, reason = True, "repository has not been published yet"
         else:
             needed, reason = build_gate.needs_build(item["pkgbase"], base_url, force=force, entries=entries)
-        print(f'{item["pkgbase"]}: {reason}')
+        # stdout carries the JSON alone; the caller captures it verbatim.
+        print(f'{item["pkgbase"]}: {reason}', file=sys.stderr)
         if needed:
             include.append(item)
     print(f"building {len(include)} package(s)", file=sys.stderr)
