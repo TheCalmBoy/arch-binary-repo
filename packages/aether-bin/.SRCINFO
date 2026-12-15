@@ -1,0 +1,16 @@
+pkgbase = aether-bin
+	pkgdesc = Upstream aether binary repackaged for Arch Linux
+	pkgver = 2.5.0
+	pkgrel = 1
+	url = https://github.com/CluvexStudio/Aether
+	arch = x86_64
+	license = custom
+	depends = gcc-libs
+	depends = glibc
+	source = aether-bin.tar.gz::https://github.com/CluvexStudio/Aether/releases/download/v2.5.0/aether-linux-x86_64.tar.gz
+	sha256sums = 9568f2a608bc8807edd8e9730199905748b45cf4751d460570fa99045db74ca3
+	noextract = aether-bin.tar.gz
+	options = !strip
+	options = !debug
+
+pkgname = aether-bin
