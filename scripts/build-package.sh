@@ -90,7 +90,28 @@ if ! attempt_build "${makepkg_flags[@]}" 2>&1 | tee -a "$build_log"; then
       exit 1
     fi
   else
-    exit 1
+    # The known-failure repairs the intake runs must run here too: an AUR refresh
+    # rewrites the recipe and takes the previous repair with it, so a package that
+    # healed once would otherwise fail on every later publish.
+    repair_root="$work/.repair-root"
+    mkdir -p "$repair_root/packages/$pkgbase" "$repair_root/scripts"
+    cp -a "$source_dir/." "$repair_root/packages/$pkgbase/"
+    for helper in repair-build-failure.py rationale.py; do
+      [[ -f "$GITHUB_WORKSPACE/scripts/$helper" ]] && cp "$GITHUB_WORKSPACE/scripts/$helper" "$repair_root/scripts/"
+    done
+    if [[ -f "$repair_root/scripts/repair-build-failure.py" ]] \
+        && python "$repair_root/scripts/repair-build-failure.py" "$pkgbase" "$build_log" > "$work/repair.json" 2>&1; then
+      echo "::warning::known build failure repaired, rebuilding: $(cat "$work/repair.json")"
+      cp "$repair_root/packages/$pkgbase/PKGBUILD" "$work/PKGBUILD"
+      cp "$repair_root/packages/$pkgbase/.SRCINFO" "$work/.SRCINFO"
+      chown -R builder:builder "$work"
+      if ! attempt_build --cleanbuild --nodeps --noconfirm 2>&1 | tee -a "$build_log"; then
+        echo "::error::the build failed again after the repair" >&2
+        exit 1
+      fi
+    else
+      exit 1
+    fi
   fi
 fi
 # A split -debug package matches "$pkgbase-*" as well; it is not the artifact this
