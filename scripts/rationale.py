@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Record why a package recipe looks the way it does.
 
 Every change to a generated recipe is either an AI patch or a deterministic

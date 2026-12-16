@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Deterministic provenance for catalogued packages.
 
 The build method is a property of the recipe, never of the package name: a
@@ -18,8 +17,6 @@ ACQUISITION_METHOD = {
     "custom": (None, "unknown"),
 }
 BUILD_FUNCTIONS = ("build", "check", "pkgver")
-# `prepare()` alone does not prove a source build: a -bin repack uses it to unpack
-# the vendor archive. Only count it when the recipe does not call itself a repack.
 PREPARE_FUNCTION = "prepare"
 DECLARED_REPACK = re.compile(r"(?m)^pkgname=.*-bin\b")
 
@@ -36,8 +33,6 @@ def detect_build_method(pkgbuild):
         functions = BUILD_FUNCTIONS + (PREPARE_FUNCTION,)
     if any(re.search(rf"(?m)^{name}\s*\(\s*\)\s*\{{", text) for name in functions):
         return "source_build"
-    # makedepends alone proves nothing: repackaging upstream binaries still needs
-    # binutils/libarchive to unpack them, so only build-phase functions count.
     return "upstream_binary"
 
 

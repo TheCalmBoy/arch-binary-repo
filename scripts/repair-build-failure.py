@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Repair known, deterministic build failures in an imported recipe.
 
 Every repair is narrow, logged and reviewable: it edits the recipe in the

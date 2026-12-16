@@ -1,4 +1,3 @@
-#!/usr/bin/env bash
 set -euo pipefail
 
 : "${REPO_BASE_URL:?set REPO_BASE_URL to the GitHub Release assets URL}"
@@ -69,7 +68,6 @@ done
 db_path="$repo_dir/$repo_name.db.tar.zst"
 repo-add --sign --key "$REPO_GPG_KEY_ID" -R "$db_path" "${db_packages[@]}"
 
-# GitHub Release assets are flat files; publish repo-add's aliases as regular files.
 for path in "$repo_dir/$repo_name.db" "$repo_dir/$repo_name.db.sig" "$repo_dir/$repo_name.files" "$repo_dir/$repo_name.files.sig"; do
   if [[ -L "$path" ]]; then
     temporary="$path.copy"

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Collect verifiable package intake evidence without executing upstream code."""
 import hashlib
 import importlib.util
@@ -22,7 +21,10 @@ MAX_ASSET_BYTES = 512 * 1024 * 1024
 
 
 def fields():
-    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+    event_path = os.environ.get("GITHUB_EVENT_PATH")
+    if not event_path:
+        raise SystemExit("GITHUB_EVENT_PATH is not set; this command runs inside the issue workflow")
+    event = json.loads(Path(event_path).read_text(encoding="utf-8"))
     body, result, current, lines = event.get("issue", {}).get("body", ""), {}, None, []
     for line in body.splitlines():
         if line.startswith("### "):
@@ -33,8 +35,6 @@ def fields():
             lines.append(line)
     if current:
         result[current] = "\n".join(lines).strip()
-    # A body with no headings is a bare request: its first non-empty line (or the
-    # title) is the name, and the resolver does the rest.
     bare = ""
     if not result.get("package name"):
         first = next((line.strip() for line in body.splitlines() if line.strip()), "")
@@ -388,9 +388,6 @@ def render_deb_recipe(pkgbase, version, repo, source_name, source, checksum, deb
         f"source=({shell_quote(source)})",
         f"sha256sums=({shell_quote(checksum)})",
         f"noextract=({shell_quote(source_name)})",
-        # Upstream binary mode: vendor binaries are not ours to rewrite, and a
-        # -debug split would carry no symbols, bloat the build and break the
-        # single-artifact contract. Source builds keep stock makepkg behaviour.
         "options=('!strip' '!debug')",
     ]
     pkgbuild = "\n".join(line for line in pkgbuild_lines if line)
@@ -468,9 +465,6 @@ def render_arch_package_recipe(pkgbase, version, repo, source_name, source, chec
         f"source=({shell_quote(source)})",
         f"sha256sums=({shell_quote(checksum)})",
         f"noextract=({shell_quote(source_name)})",
-        # Upstream binary mode: vendor binaries are not ours to rewrite, and a
-        # -debug split would carry no symbols, bloat the build and break the
-        # single-artifact contract. Source builds keep stock makepkg behaviour.
         "options=('!strip' '!debug')",
     ]
     excludes = " ".join(f"--exclude={shell_quote(member)}" for member in ARCH_METADATA_MEMBERS)
@@ -641,8 +635,6 @@ def main():
     if not NAME.fullmatch(pkgbase):
         raise SystemExit("invalid package name")
     if not request["source_type"]:
-        # A name-only request: the resolver picks the source. An explicit form
-        # still overrides it, because only the form can name a file.
         resolution = resolve_request(pkgbase)
         kind = resolution.get("source_type")
         if kind == "aur":
@@ -674,8 +666,6 @@ def main():
     if asset_name and not re.fullmatch(r"[A-Za-z0-9._+-]{1,200}", asset_name):
         raise SystemExit("give a bare asset filename, or leave it blank to let the pipeline choose")
     if not repo or not asset_name:
-        # An exact asset name is an override; with neither field filled the
-        # request is a name only, and the resolver decides.
         resolution = resolve_request(pkgbase)
         repo, asset_name = resolution.get("github_repo", ""), resolution.get("asset_name", "")
         if not repo or not asset_name:
@@ -711,8 +701,6 @@ def main():
         raise SystemExit("latest release tag contains unsupported characters")
     version_format = "v-dash-to-dot" if tag.startswith("v") and "-" in tag[1:] else "v-strip"
     version = tag[1:].replace("-", ".") if version_format == "v-dash-to-dot" else tag[1:] if tag.startswith("v") else tag
-    # A tag can end in its own release number ("159.0.8154.58-2"), and Arch rejects
-    # a hyphen in pkgver, so the version and release are separated here.
     tag_pkgver, tag_pkgrel = load_script_module("archive_layout", "archive_layout.py").release_pkgver(tag)
     if not NAME.fullmatch(version):
         raise SystemExit("release tag cannot be represented as a safe package version")
@@ -782,8 +770,6 @@ def main():
                 f'srcinfo_source = {json.dumps(source_name + "::" + source_pattern)}',
             ])
     (destination / "package.toml").write_text("\n".join(metadata) + "\n", encoding="utf-8")
-    # The launcher is evidence about the payload, whether or not a recipe already
-    # exists, so it is always computed before the recipe branch.
     launcher = launcher_for(archive_evidence, deb_evidence, elf_evidence, pkgbase)
     if not aur_reference:
         if archive_evidence:

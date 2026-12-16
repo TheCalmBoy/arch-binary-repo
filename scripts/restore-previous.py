@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Restore the last published repository files before applying a new build."""
 
 import re
@@ -27,6 +26,8 @@ def get(url):
 
 
 def main():
+    if len(sys.argv) < 4:
+        raise SystemExit("usage: restore-previous.py BASE_URL REPO_NAME OUTPUT_DIR")
     base_url, repo_name, output_dir = sys.argv[1:]
     destination = Path(output_dir)
     destination.mkdir(parents=True, exist_ok=True)

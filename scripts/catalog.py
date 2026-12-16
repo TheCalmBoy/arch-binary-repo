@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Read and validate the reviewed package catalog."""
 
 import json

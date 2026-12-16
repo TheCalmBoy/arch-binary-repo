@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Summarize AI router failures without exposing response content."""
 import re
 import json
@@ -37,8 +36,6 @@ ACCOUNT_ERRORS = {
 ACCOUNT_ALIAS = re.compile(r"^account-[1-9][0-9]{0,2}$")
 SAFE_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
 
-# Local guidance keyed by validated router states. Router-supplied prose is never
-# echoed: this text lands in a public issue comment.
 GUIDANCE = {
     "analytics_pending": (
         "parked because a request outlived its flight window and the Cloudflare usage "

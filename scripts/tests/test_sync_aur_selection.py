@@ -22,7 +22,6 @@ class SnapshotSelectionTests(unittest.TestCase):
             (folder / "PKGBUILD").write_text("pkgname=x\n", encoding="utf-8")
             (folder / "package.toml").write_text('pkgbase = "x"\n', encoding="utf-8")
             (folder / "RATIONALE.md").write_text("why\n", encoding="utf-8")
-            # files_below maps each kept file to its bytes for comparison.
             self.assertEqual(set(module.files_below(folder, set(OWNED_FILES))), {"PKGBUILD"})
 
     def test_owned_files_cover_both_of_our_files(self):

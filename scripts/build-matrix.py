@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Emit the build matrix, containing only packages that need a build.
 
 Without this the matrix is the whole catalog, so every push creates one job per
@@ -15,7 +14,9 @@ import catalog as catalog_module  # noqa: E402
 
 
 def main():
-    base_url = sys.argv[1] if len(sys.argv) > 1 else ""
+    if len(sys.argv) < 2:
+        raise SystemExit("usage: build-matrix.py BASE_URL [FORCE]")
+    base_url = sys.argv[1]
     force = len(sys.argv) > 2 and sys.argv[2].lower() == "true"
     include = []
     entries = None if force else build_gate.published_entries(base_url)
@@ -25,7 +26,6 @@ def main():
             needed, reason = True, "repository has not been published yet"
         else:
             needed, reason = build_gate.needs_build(item["pkgbase"], base_url, force=force, entries=entries)
-        # stdout carries the JSON alone; the caller captures it verbatim.
         print(f'{item["pkgbase"]}: {reason}', file=sys.stderr)
         if needed:
             include.append(item)

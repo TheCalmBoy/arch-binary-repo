@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Open reviewable updates for custom packages pinned to GitHub Releases."""
 
 import json

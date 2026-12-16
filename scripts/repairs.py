@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Repairs that belong to a recipe, re-applied whenever upstream replaces it.
 
 A repair that only exists in a built artifact dies the next time `sync-aur.py`

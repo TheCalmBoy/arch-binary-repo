@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Refresh AUR snapshots for an update PR; this script never sources PKGBUILDs."""
 
 import shutil
@@ -39,6 +38,10 @@ def files_below(directory, ignored):
 
 
 def main():
+    requested = sys.argv[1:]
+    if not requested:
+        raise SystemExit("usage: sync-aur.py --all | PKGBASE [PKGBASE...]")
+    sync_all = requested == ["--all"]
     changed = []
     with tempfile.TemporaryDirectory(prefix="aur-updates-") as temporary:
         for folder in sorted(PACKAGES.iterdir()):
@@ -47,6 +50,8 @@ def main():
                 continue
             data = tomllib.loads(descriptor.read_text(encoding="utf-8"))
             if data.get("source") != "aur":
+                continue
+            if not sync_all and folder.name not in requested:
                 continue
             pkgbase = data["aur_pkgbase"]
             if not isinstance(pkgbase, str) or not NAME.fullmatch(pkgbase) or pkgbase != folder.name:
@@ -67,18 +72,13 @@ def main():
                     time.sleep(2**attempt)
             if (checkout / "package.toml").exists():
                 raise SystemExit(f"AUR snapshot contains reserved metadata file package.toml: {pkgbase}")
-            # Our own files are not part of the snapshot: keep them out of the
-            # comparison and out of the wipe, or every refresh would delete the
-            # recipe's reasoning history.
             incoming = files_below(checkout, {".git"})
             fingerprint = snapshot_fingerprint(incoming)
             lock = read_lock(folder)
             if lock is not None and lock == fingerprint:
-                # Upstream is unchanged; only make sure our own files survive.
                 unignore(folder)
                 repairs.apply(folder)
                 continue
-            # No fingerprint yet (older package): fall back to a byte comparison.
             if lock is None and files_below(folder, set(OWNED_FILES)) == incoming:
                 write_lock(folder, fingerprint)
                 unignore(folder)
@@ -93,8 +93,6 @@ def main():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(checkout / name, target)
             unignore(folder)
-            # Repairs are part of the package, so they are re-applied to the
-            # fresh snapshot instead of being lost with the old recipe.
             reapplied = repairs.apply(folder)
             if reapplied:
                 print(f"{pkgbase}: re-applied {', '.join(reapplied)}", file=sys.stderr)

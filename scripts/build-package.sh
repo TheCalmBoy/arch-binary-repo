@@ -1,4 +1,3 @@
-#!/usr/bin/env bash
 set -euo pipefail
 
 pkgbase=${1:?usage: build-package.sh PKGBASE}
@@ -64,8 +63,6 @@ fi
 
 build_log="$work/makepkg.log"
 : > "$build_log"
-# Retrying a compile failure just burns minutes on the same error, so the retry
-# is reserved for the network-shaped failures that actually clear.
 attempt_build() {
   if runuser -u builder -- bash -c 'cd "$1" && SRCDEST="$1/sources" makepkg "${@:2}"' _ "$work" "$@"; then
     return 0
@@ -77,9 +74,6 @@ attempt_build() {
   return 1
 }
 
-# A recipe can import a test dependency it never declares. That is not a failing
-# test, and it should not block a package that builds, so retry without check()
-# once and say so. Any other failure, and any failure after the retry, stops.
 if ! attempt_build "${makepkg_flags[@]}" 2>&1 | tee -a "$build_log"; then
   if [[ "${SKIP_CHECK:-0}" != "1" ]] \
       && grep -q 'A failure occurred in check()' "$build_log" \
@@ -90,9 +84,6 @@ if ! attempt_build "${makepkg_flags[@]}" 2>&1 | tee -a "$build_log"; then
       exit 1
     fi
   else
-    # The known-failure repairs the intake runs must run here too: an AUR refresh
-    # rewrites the recipe and takes the previous repair with it, so a package that
-    # healed once would otherwise fail on every later publish.
     repair_root="$work/.repair-root"
     mkdir -p "$repair_root/packages/$pkgbase" "$repair_root/scripts"
     cp -a "$source_dir/." "$repair_root/packages/$pkgbase/"
@@ -114,17 +105,8 @@ if ! attempt_build "${makepkg_flags[@]}" 2>&1 | tee -a "$build_log"; then
     fi
   fi
 fi
-# A split -debug package matches "$pkgbase-*" as well; it is not the artifact this
-# repository ships, so exclude it explicitly.
 mapfile -t packages < <(find "$work" -maxdepth 1 -type f -name "$pkgbase-*.pkg.tar.zst" \
   ! -name "$pkgbase-debug-*.pkg.tar.zst" -print)
 ((${#packages[@]} > 0)) || { echo "makepkg produced no package" >&2; exit 1; }
+python "$GITHUB_WORKSPACE/scripts/validate-package.py" "$pkgbase" --check-dependencies "${packages[@]}"
 for package in "${packages[@]}"; do cp "$package" "$output_dir/"; done
-shopt -s nullglob
-primary=()
-for candidate in "$output_dir"/"$pkgbase"-*.pkg.tar.zst; do
-  [[ $(basename "$candidate") == "$pkgbase-debug-"* ]] && continue
-  primary+=("$candidate")
-done
-((${#primary[@]} > 0)) || { echo "no package artifact to validate" >&2; exit 1; }
-python "$GITHUB_WORKSPACE/scripts/validate-package.py" "$pkgbase" --check-dependencies "${primary[@]}"

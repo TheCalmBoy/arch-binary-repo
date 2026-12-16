@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Inventory the ELF dependencies of a prebuilt payload without running it."""
 import json
 import os
@@ -83,7 +82,6 @@ def readelf_text(path):
     command = readelf_command()
     if command is None:
         raise ValueError("readelf not installed")
-    # Absolute paths can never be mistaken for an option, even for hostile filenames.
     target = str(Path(path).absolute())
     text, truncated, status = bounded_command_output([command, "-W", "-h", "-d", "-S", "-l", target], MAX_READELF_BYTES)
     if truncated:
@@ -281,8 +279,6 @@ def summarize_payload(root, paths=None, host_arch="x86_64"):
             unreadable.append(relative)
             continue
         if detail["arch"] != host_arch:
-            # Vendored multi-arch prebuilds never load on this architecture; reporting their
-            # sonames as needed would invent dependencies the package does not have.
             foreign.append({"path": relative, "arch": detail["arch"]})
             continue
         if detail["type"] == "ET_EXEC" or (detail["type"] == "ET_DYN" and detail["interpreter"]):

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Ask the AI router for a bounded review of one package recipe snapshot."""
 
 import html
@@ -30,7 +29,7 @@ def check_naming(pkgbase):
         metadata = tomllib.loads(metadata_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError) as error:
         raise SystemExit(f"cannot read package metadata: {error}")
-    except Exception as error:  # tomllib.TOMLDecodeError without importing it at module scope
+    except Exception as error:
         raise SystemExit(f"package metadata is not valid TOML: {error}")
     try:
         package_metadata.enforce_naming(metadata.get("build_method"), pkgbase)
