@@ -192,6 +192,10 @@ def _tier_for(lowered):
             "",
             "Arch package with unsupported compression (only .pkg.tar.zst and .pkg.tar.xz)",
         )
+    if ".appimage" in lowered:
+        # An AppImage shipped inside a tarball is still an AppImage: it is not a
+        # plain payload a recipe can lay out, so it must not outrank a .deb.
+        return TIER_APPIMAGE, "AppImage", None
     if lowered.endswith(GENERIC_SUFFIXES):
         return TIER_GENERIC, "generic Linux archive", None
     if lowered.endswith(".deb"):
