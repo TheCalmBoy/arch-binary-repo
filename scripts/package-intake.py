@@ -627,10 +627,10 @@ def inspect_payload_elves(archive_path, asset_size, deb_evidence=None, limit=256
 
 
 def resolve_request(pkgbase):
-    """Resolve a name-only request, sharing the resolver's token handling."""
-    import resolve_package
+    """Resolve a name-only request through the standalone resolver."""
+    module = load_script_module("resolve_package", "resolve-package.py")
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
-    return resolve_package.resolve(pkgbase, token=token)
+    return module.resolve(pkgbase, token=token)
 
 
 def main():
@@ -640,6 +640,24 @@ def main():
     pkgbase = request["pkgbase"]
     if not NAME.fullmatch(pkgbase):
         raise SystemExit("invalid package name")
+    if not request["source_type"]:
+        # A name-only request: the resolver picks the source. An explicit form
+        # still overrides it, because only the form can name a file.
+        resolution = resolve_request(pkgbase)
+        kind = resolution.get("source_type")
+        if kind == "aur":
+            pkgbase = resolution["pkgbase"]
+            request.update({"source_type": "AUR package", "aur_name": pkgbase})
+        elif kind == "github":
+            pkgbase = resolution["pkgbase"]
+            request.update({"source_type": "GitHub release asset",
+                            "github_repo": resolution.get("github_repo", ""),
+                            "release_asset": resolution.get("asset_name", "")})
+        else:
+            raise SystemExit(f"no source found for {pkgbase!r}: {resolution.get('reason', '')}")
+        print(f"resolved {pkgbase}: {resolution.get('reason', '')}", file=sys.stderr)
+        if not NAME.fullmatch(pkgbase):
+            raise SystemExit("the resolver produced an invalid package name")
     if request["source_type"] == "AUR package":
         aur = request["aur_name"] or pkgbase
         if not NAME.fullmatch(aur) or aur != pkgbase:
