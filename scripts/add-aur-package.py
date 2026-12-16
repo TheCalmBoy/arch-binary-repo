@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Import an AUR recipe without executing it."""
 
 import json
@@ -59,10 +58,6 @@ def main():
                 raise SystemExit(f"refusing symlink in AUR snapshot: {item.name}")
             target = destination / item.name
             shutil.copytree(item, target) if item.is_dir() else shutil.copy2(item, target)
-    # An AUR snapshot often ships a .gitignore whose whitelist covers only the
-    # maintainer's files (`*` plus exclusions). Our own metadata then never gets
-    # committed, and the package lands without package.toml, which fails the
-    # catalog job long after the mistake. Claim our files explicitly.
     unignore(destination, "package.toml", "RATIONALE.md")
     descriptor = destination / "package.toml"
     acquisition = "aur-recipe"

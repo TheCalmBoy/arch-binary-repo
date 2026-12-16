@@ -30,7 +30,7 @@ jobs:
           GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           python3 scripts/catalog.py
-          python3 scripts/sync-aur.py > "$CHANGED_PACKAGES"
+          python3 scripts/sync-aur.py --all > "$CHANGED_PACKAGES"
           mkdir -p "$REPORT_DIR"
           while IFS= read -r pkgbase; do
             test -n "$pkgbase" || continue

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Decide whether a package needs a build.
 
 Shared by the catalog job (to avoid creating jobs that would only skip) and by
@@ -22,8 +21,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from aur_snapshot import OWNED_FILES as _OWNED  # noqa: E402
 
-# One list, shared with the importer and the refresh: these files describe the
-# package but are not part of the build, so editing one must not rebuild it.
 OWNED_FILES = set(_OWNED)
 
 
@@ -67,6 +64,8 @@ def get_json(url, attempts=3):
 
 def published_entries(base_url):
     """Return the published status entries, or None when nothing is published."""
+    if not base_url.strip():
+        return None
     url = f"{base_url.rstrip('/')}/status.json"
     try:
         payload = get_json(url)

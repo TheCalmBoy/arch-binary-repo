@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Inspect an AppImage's AppDir without executing it or using --appimage-extract."""
 import json
 import os

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Generate a small static package status dashboard."""
 
 import html
@@ -11,6 +10,9 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_gate  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,6 +38,8 @@ def latest_aur_version(pkgbase):
 
 
 def main():
+    if len(sys.argv) < 2:
+        raise SystemExit("usage: generate-dashboard.py REPO_DIR [UPDATED_FILES...]")
     repo_dir = Path(sys.argv[1])
     updated_filenames = {Path(path).name for path in sys.argv[2:]}
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -58,12 +62,7 @@ def main():
             source = package_data.get("source", "custom")
             default_acquisition = "aur-recipe" if source == "aur" else "custom"
             acquisition = package_data.get("acquisition", default_acquisition)
-            digest = hashlib.sha256()
-            for path in sorted(folder.rglob("*")):
-                if path.is_file() and path.name != "package.toml":
-                    relative = path.relative_to(folder).as_posix()
-                    digest.update(relative.encode("utf-8") + b"\0" + path.read_bytes())
-            recipe_hash = digest.hexdigest()
+            recipe_hash = build_gate.recipe_digest(folder)
         upstream = latest_aur_version(info.get("pkgname", pkgbase)) if source == "aur" else "maintained PKGBUILD"
         version = info.get("pkgver", "unknown")
         prior = next((item for item in previous if item.get("name") == info.get("pkgname") and item.get("pkgbase") == pkgbase), {})

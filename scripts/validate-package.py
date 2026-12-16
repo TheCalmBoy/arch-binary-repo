@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Validate built package metadata and reject unsafe archive member names.
 
 Hard checks stop the build: package identity, archive member safety, symlink
@@ -19,7 +18,6 @@ from pathlib import Path
 
 NAME = re.compile(r"^[A-Za-z0-9@._+-]+$")
 ELF_MAGIC = b"\x7fELF"
-# Bounded work: a hostile or huge package must not turn the validator into a stall.
 MAX_ELF_INSPECTIONS = 64
 MAX_ELF_BYTES = 64 * 1024 * 1024
 MAX_ELF_TOTAL_BYTES = 512 * 1024 * 1024
@@ -30,8 +28,6 @@ ARCH_MACHINES = {"x86_64": "X86-64"}
 ICON_ROOTS = ("usr/share/icons/", "usr/share/pixmaps/")
 LICENSE_ROOT = "usr/share/licenses/"
 APPLICATIONS_ROOT = "usr/share/applications/"
-# A library that every Arch installation provides: used to detect a stale or
-# missing pacman files database before trusting `pacman -Fq`.
 PACMAN_DATABASE_PROBE = "libc.so.6"
 
 _warned_tools = set()
@@ -189,7 +185,6 @@ def has_license_file(files):
 
 def license_needs_warning(files, licenses):
     """True when no license file is shipped and the PKGINFO license is not 'custom'."""
-    # Arch allows both `custom` and `custom:<name>` for non-standard licenses.
     if any(value.strip().lower().split(":")[0] == "custom" for value in licenses):
         return False
     return not has_license_file(files)
@@ -294,7 +289,6 @@ def readelf_machine(path):
 def readelf_needed(path):
     result = subprocess.run(["readelf", "-d", str(path)], text=True, capture_output=True)
     if result.returncode != 0:
-        # Statically linked members have no dynamic section; that is not a finding.
         return []
     return linker_names(result.stdout)
 
@@ -341,8 +335,6 @@ def enforce_elf_architecture(package, payload, facts, arch):
         target = failing if fact["entry_point"] else bundled
         target.append(f"{fact['member']} ({fact['machine']})")
     if bundled:
-        # Multi-arch prebuilds inside vendor bundles (Electron .node files, plugins)
-        # are shipped on purpose and never loaded on this architecture.
         warn(
             f"{package.name}: {len(bundled)} bundled non-{arch} ELF file(s) shipped for other platforms: "
             + ", ".join(bundled[:3])
@@ -476,7 +468,6 @@ def main():
                 continue
             member_path = member.split()[-1].removeprefix("./")
             if target.startswith("/"):
-                # Absolute links are acceptable only when they point at a path this package installs.
                 if posixpath.normpath(target).lstrip("/") not in installed:
                     raise SystemExit(f"link target leaves the package contents in {package.name}: {member_path} -> {target}")
                 print(f"::warning::absolute symlink inside the package: {member_path} -> {target}")
@@ -496,7 +487,6 @@ def main():
             verify_dependencies(dependencies)
         subprocess.run(["zstd", "-t", str(package)], check=True, capture_output=True)
         if not has_tool("pacman"):
-            # `pacman -Qip` is a hard requirement; report the missing tool instead of a traceback.
             raise SystemExit(f"pacman is not installed; cannot inspect metadata of {package.name}")
         output("pacman", "-Qip", str(package))
     if not seen:

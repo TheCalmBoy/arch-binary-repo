@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Skip a build when every output from a recipe is already current.
 
 Kept as a per-job safety net; the matrix is already filtered by build-matrix.py,
@@ -12,6 +11,8 @@ import build_gate  # noqa: E402
 
 
 def main():
+    if len(sys.argv) < 4:
+        raise SystemExit("usage: should-build.py PKGBASE BASE_URL FORCE")
     pkgbase, base_url, force = sys.argv[1:4]
     needed, reason = build_gate.needs_build(pkgbase, base_url, force=force.lower() == "true")
     if not needed:

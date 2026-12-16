@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Rules for a package directory that came from an AUR snapshot.
 
 Kept separate because two paths copy those snapshots — the import
@@ -8,8 +7,6 @@ repository's own files alone.
 import hashlib
 import re
 
-# Files this repository owns inside a package directory. They are never part of
-# an AUR snapshot and must survive a refresh or a whitelist .gitignore.
 OWNED_FILES = ("package.toml", "RATIONALE.md", "repairs.toml", ".snapshot.sha256")
 
 
@@ -34,9 +31,6 @@ def unignore(destination, *names):
 LOCK_NAME = ".snapshot.sha256"
 VERSION_FIELD = re.compile(r"(?m)^pkg(?:ver|rel)=([^\s#]+)")
 
-# A repaired PKGBUILD never matches the pristine snapshot, so change detection
-# cannot compare those two files directly. The fingerprint covers the version
-# fields plus every auxiliary file (patches, install scripts) instead.
 FINGERPRINT_SKIP = {"PKGBUILD", ".SRCINFO"}
 
 

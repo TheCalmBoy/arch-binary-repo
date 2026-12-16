@@ -96,7 +96,8 @@ jobs:
     needs: [catalog, build]
     if: >-
       always() && github.ref == 'refs/heads/main' &&
-      needs.catalog.outputs.has_packages == 'true' && needs.build.result != 'cancelled'
+      needs.catalog.outputs.has_packages == 'true' &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     permissions:

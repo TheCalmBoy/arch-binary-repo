@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Classify a generic upstream Linux archive and render a -bin recipe for it.
 
 Pure functions only: the caller lists the archive members with bsdtar and passes
@@ -34,7 +33,6 @@ def classify_layout(members):
     inner = [path for path in inner if path]
 
     top_level = sorted({path.split("/")[0] for path in inner})
-    # A portable bundle has files (not only directories) at its root.
     portable = any("/" not in path for path in inner)
     fhs_layout = (not portable) and any(name in FHS_ROOTS for name in top_level)
     executables = [path for path in inner
@@ -90,9 +88,6 @@ def render_desktop_entry(pkgbase, launcher, icon_name=""):
     return "\n".join(lines) + "\n"
 
 
-# soname -> Arch package, for the libraries generic bundles actually link against.
-# Only used to turn ELF evidence into declared dependencies; anything absent is
-# reported, never guessed.
 SONAME_TO_PACKAGE = {
     "libgtk-3.so.0": "gtk3",
     "libgtk-4.so.1": "gtk4",

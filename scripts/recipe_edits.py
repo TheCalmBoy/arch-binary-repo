@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Small, exact edits to a PKGBUILD and its .SRCINFO.
 
 Extracted so the repair path (`repair-build-failure.py`) and the refresh path

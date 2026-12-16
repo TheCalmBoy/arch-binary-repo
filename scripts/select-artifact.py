@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Deterministically pick the best prebuilt artifact from a GitHub release listing.
 
 The intake flow used to require a human to name the exact release asset. This
@@ -61,8 +60,6 @@ TIER_LABELS = {
     TIER_APPIMAGE: "AppImage",
 }
 
-# Why this tier was reached instead of a better one; the first clause of every
-# explanation, so a reviewer reads the decision in one line.
 TIER_GAP = {
     TIER_NATIVE: "native Arch package is available",
     TIER_GENERIC: "no native Arch package available",
@@ -74,7 +71,6 @@ TIER_GAP = {
 NATIVE_ARCH_SUFFIXES = (".pkg.tar.zst", ".pkg.tar.xz")
 GENERIC_SUFFIXES = (".tar.gz", ".tar.xz", ".tar.zst")
 
-# Checked longest-first so ``.sha256sums`` never degrades to a ``.sha256`` hit.
 REJECTED_SUFFIXES = (
     (".sha256sums", "SHA-256 checksum manifest, not a package"),
     (".appimage.zsync", "zsync delta metadata, not a package"),
@@ -103,8 +99,6 @@ DEBUG_TOKENS = ("debug", "dbg", "debuginfo", "debugsymbols")
 WINDOWS_TOKENS = ("windows", "win32", "win64", "win", "mingw", "msvc", "cygwin")
 MACOS_TOKENS = ("darwin", "macos", "mac-os", "osx", "apple", "mac", "universal")
 
-# Families are (canonical key, normalized name tokens). A name carrying a token
-# of a family other than the wanted one is rejected as an architecture mismatch.
 ARCH_FAMILIES = (
     ("x86_64", ("x86-64", "amd64", "x64")),
     ("aarch64", ("aarch64", "arm64", "armv8")),
@@ -193,8 +187,6 @@ def _tier_for(lowered):
             "Arch package with unsupported compression (only .pkg.tar.zst and .pkg.tar.xz)",
         )
     if ".appimage" in lowered:
-        # An AppImage shipped inside a tarball is still an AppImage: it is not a
-        # plain payload a recipe can lay out, so it must not outrank a .deb.
         return TIER_APPIMAGE, "AppImage", None
     if lowered.endswith(GENERIC_SUFFIXES):
         return TIER_GENERIC, "generic Linux archive", None
@@ -550,9 +542,13 @@ def main(argv=None):
     arguments = parser.parse_args(argv)
 
     if arguments.releases == "-":
+        if sys.stdin.isatty():
+            raise SystemExit("usage: select-artifact.py --releases FILE  (or pipe release JSON on stdin)")
         payload = sys.stdin.read()
     else:
         payload = Path(arguments.releases).read_text(encoding="utf-8")
+    if not payload.strip():
+        raise SystemExit("no release JSON to rank")
     data = json.loads(payload)
     if isinstance(data, dict):
         data = data.get("releases", [])

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Turn a bare package name into a concrete source choice.
 
 The issue form used to demand an exact repository and asset filename, which meant

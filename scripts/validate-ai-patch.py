@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Validate and apply a bounded JSON patch returned by the AI router."""
 import json
 import re
@@ -96,7 +95,6 @@ def main():
     if metadata.get("pkgbase") != pkgbase:
         raise SystemExit("package.toml pkgbase does not match the requested package")
     try:
-        # -bin marks an upstream binary repack; a source build keeps its real name.
         package_metadata.enforce_naming(metadata.get("build_method"), pkgbase)
     except (ValueError, TypeError) as error:
         raise SystemExit(f"package naming does not match its build method: {error}") from error

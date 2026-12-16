@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Inspect an RPM payload through cpio listings; the package is never installed or run."""
 import json
 import os
