@@ -3,8 +3,6 @@ import sys
 import unittest
 from pathlib import Path
 
-import yaml
-
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -21,10 +19,10 @@ class ValidationGateTests(unittest.TestCase):
                         "a package must be validated before it is copied where upload-artifact can see it")
 
     def test_publish_requires_a_successful_build(self):
-        workflow = yaml.safe_load((ROOT / ".github/workflows/build-publish.yml").read_text(encoding="utf-8"))
-        condition = workflow["jobs"]["publish"]["if"]
-        self.assertIn("needs.build.result == 'success'", condition)
-        self.assertNotIn("!= 'cancelled'", condition)
+        text = (ROOT / ".github/workflows/build-publish.yml").read_text(encoding="utf-8")
+        publish = text.split("\n  publish:", 1)[1].split("\n  auto-merge:", 1)[0]
+        self.assertIn("needs.build.result == 'success'", publish)
+        self.assertNotIn("!= 'cancelled'", publish)
 
 
 class DigestConvergenceTests(unittest.TestCase):
