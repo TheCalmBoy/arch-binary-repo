@@ -214,6 +214,7 @@ jobs:
       startsWith(github.ref_name, 'package-intake/')
     runs-on: ubuntu-latest
     permissions:
+      actions: write
       contents: write
       pull-requests: write
     steps:
@@ -241,4 +242,8 @@ jobs:
           echo "branch build passed for #$number; merging"
           printf '%s\n' "$files"
           gh pr merge "$number" --repo "$REPO" --squash --delete-branch
+          # A merge performed with GITHUB_TOKEN does not trigger workflows, so the
+          # publish run must be asked for explicitly; otherwise the package waits
+          # for an unrelated push to carry it to main.
+          gh workflow run build-publish.yml --repo "$REPO" --ref main
           gh pr comment "$number" --repo "$REPO" --body "Merged automatically: the branch build passed and the change is confined to \`packages/\`. The publish job on \`main\` builds and signs the package."
