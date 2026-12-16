@@ -14,18 +14,23 @@ concurrency:
 
 jobs:
   authorize:
-    if: startsWith(github.event.issue.title, 'Add package:')
+    if: ${{ startsWith(github.event.issue.title, 'Add package:') || contains(github.event.issue.body, '### Package name') }}
     runs-on: ubuntu-latest
     outputs:
       allowed: ${{ steps.permission.outputs.allowed }}
       pkgbase: ${{ steps.fields.outputs.pkgbase }}
       source_type: ${{ steps.fields.outputs.source_type }}
       aur_name: ${{ steps.fields.outputs.aur_name }}
+      resolved_repo: ${{ steps.fields.outputs.resolved_repo }}
+      resolved_asset: ${{ steps.fields.outputs.resolved_asset }}
+      resolution_reason: ${{ steps.fields.outputs.resolution_reason }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - id: fields
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/package-intake.py fields
       - id: permission
         env:

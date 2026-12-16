@@ -620,6 +620,13 @@ def inspect_payload_elves(archive_path, asset_size, deb_evidence=None, limit=256
     return trim_elf_summary(summary)
 
 
+def resolve_request(pkgbase):
+    """Resolve a name-only request, sharing the resolver's token handling."""
+    import resolve_package
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
+    return resolve_package.resolve(pkgbase, token=token)
+
+
 def main():
     if len(sys.argv) != 2 or sys.argv[1] not in {"fields", "prepare-github"}:
         raise SystemExit("usage: package-intake.py fields|prepare-github")
@@ -638,11 +645,24 @@ def main():
     if not pkgbase.endswith("-bin"):
         raise SystemExit("package name must end in -bin for an upstream binary release")
     repo, asset_name = request["github_repo"], request["release_asset"]
-    if not REPO.fullmatch(repo):
+    if repo and not REPO.fullmatch(repo):
         raise SystemExit("GitHub repository must be owner/repository")
-    if not re.fullmatch(r"[A-Za-z0-9._+-]{1,200}", asset_name):
-        raise SystemExit("provide the exact release asset filename")
-    output({"pkgbase": pkgbase, "source_type": "github", "aur_name": ""})
+    if asset_name and not re.fullmatch(r"[A-Za-z0-9._+-]{1,200}", asset_name):
+        raise SystemExit("give a bare asset filename, or leave it blank to let the pipeline choose")
+    if not repo or not asset_name:
+        # An exact asset name is an override; with neither field filled the
+        # request is a name only, and the resolver decides.
+        resolution = resolve_request(pkgbase)
+        repo, asset_name = resolution.get("github_repo", ""), resolution.get("asset_name", "")
+        if not repo or not asset_name:
+            raise SystemExit(
+                "could not resolve a GitHub release for this name: "
+                f"{resolution.get('reason') or 'no candidate found'}")
+        output({"pkgbase": pkgbase, "source_type": "github", "aur_name": "",
+                "resolved_repo": repo, "resolved_asset": asset_name,
+                "resolution_reason": resolution.get("reason", "")})
+    else:
+        output({"pkgbase": pkgbase, "source_type": "github", "aur_name": ""})
     if sys.argv[1] == "fields":
         return
     destination = ROOT / "packages" / pkgbase

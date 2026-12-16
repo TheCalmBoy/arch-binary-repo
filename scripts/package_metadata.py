@@ -17,7 +17,11 @@ ACQUISITION_METHOD = {
     "github-source": ("source_build", "github_release"),
     "custom": (None, "unknown"),
 }
-BUILD_FUNCTIONS = ("prepare", "build", "check", "pkgver")
+BUILD_FUNCTIONS = ("build", "check", "pkgver")
+# `prepare()` alone does not prove a source build: a -bin repack uses it to unpack
+# the vendor archive. Only count it when the recipe does not call itself a repack.
+PREPARE_FUNCTION = "prepare"
+DECLARED_REPACK = re.compile(r"(?m)^pkgname=.*-bin\b")
 
 
 def strip_comment_lines(pkgbuild):
@@ -27,7 +31,10 @@ def strip_comment_lines(pkgbuild):
 def detect_build_method(pkgbuild):
     """Classify a recipe by what it does, not by its package name."""
     text = strip_comment_lines(pkgbuild)
-    if any(re.search(rf"(?m)^{name}\s*\(\s*\)\s*\{{", text) for name in BUILD_FUNCTIONS):
+    functions = BUILD_FUNCTIONS
+    if not DECLARED_REPACK.search(text):
+        functions = BUILD_FUNCTIONS + (PREPARE_FUNCTION,)
+    if any(re.search(rf"(?m)^{name}\s*\(\s*\)\s*\{{", text) for name in functions):
         return "source_build"
     # makedepends alone proves nothing: repackaging upstream binaries still needs
     # binutils/libarchive to unpack them, so only build-phase functions count.
