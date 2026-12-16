@@ -1,0 +1,6 @@
+pkgbase = "hiddify-desktop-bin"
+source = "aur"
+aur_pkgbase = "hiddify-desktop-bin"
+acquisition = "aur-recipe"
+build_method = "upstream_binary"
+source_origin = "aur"
