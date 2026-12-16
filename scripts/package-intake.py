@@ -33,8 +33,14 @@ def fields():
             lines.append(line)
     if current:
         result[current] = "\n".join(lines).strip()
+    # A body with no headings is a bare request: its first non-empty line (or the
+    # title) is the name, and the resolver does the rest.
+    bare = ""
+    if not result.get("package name"):
+        first = next((line.strip() for line in body.splitlines() if line.strip()), "")
+        bare = first or str(event.get("issue", {}).get("title", "")).strip()
     values = {
-        "pkgbase": result.get("package name", ""),
+        "pkgbase": result.get("package name", "") or bare,
         "source_type": result.get("source type", ""),
         "aur_name": result.get("aur package name", ""),
         "github_repo": result.get("github repository", ""),

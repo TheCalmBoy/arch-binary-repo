@@ -14,7 +14,8 @@ concurrency:
 
 jobs:
   authorize:
-    if: ${{ startsWith(github.event.issue.title, 'Add package:') || contains(github.event.issue.body, '### Package name') }}
+    # A request is either the form, or a bare name as the title / first body line.
+    if: ${{ startsWith(github.event.issue.title, 'Add package:') || contains(github.event.issue.body, '### Package name') || github.event.issue.title != '' }}
     runs-on: ubuntu-latest
     outputs:
       allowed: ${{ steps.permission.outputs.allowed }}
