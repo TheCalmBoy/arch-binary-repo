@@ -2,9 +2,9 @@
 
 Test package requested by the owner. No upstream release/tag exists yet, so
 this recipe builds from source pinned to catchup/main commit
-7e2f9315865a563095bed262ba6ef994f28ceffa. pkgrel=4 bundles the default port
-20129 (#158), editable runtime limits (#157 backend, #162 settings UI), the
-free-provider catalog with tags/facets/structured quota (#159) plus its
-browsable dashboard grid and direct one-click onboarding (#161, #163, #165),
-and the fresh-install data-dir isolation (#160). When a vX.Y.Z release is
-tagged, switch to the upstream omniroute-rust-bin release asset instead.
+498cc31f3c0a7442cf514de13ee8ca4a406a9f90. pkgrel=10 is the import-fix exception bundle
+approved by Pedro: restore picker keeps the picked file and sqlite options
+visible plus restore-flow audit hardening (#188), and the catalog detail /
+automatic base-URL discovery work merged since the pkgrel=9 pin (#186,
+#187). When a vX.Y.Z release is tagged, switch to the upstream
+omniroute-rust-bin release asset instead.
