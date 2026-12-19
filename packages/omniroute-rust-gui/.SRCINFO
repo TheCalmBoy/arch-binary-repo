@@ -1,7 +1,7 @@
 pkgbase = omniroute-rust-gui
 	pkgdesc = OmniRoute desktop shell (Tauri window, tray, gateway supervisor) (test build)
 	pkgver = 1.2.3
-	pkgrel = 10
+	pkgrel = 11
 	url = https://github.com/TheCalmBoy/omniroute-rust
 	arch = x86_64
 	license = MIT
@@ -14,9 +14,9 @@ pkgbase = omniroute-rust-gui
 	depends = dbus
 	depends = libsoup3
 	depends = hicolor-icon-theme
-	depends = omniroute-rust>=1.2.3-10
+	depends = omniroute-rust>=1.2.3-11
 	options = !lto
-	source = omniroute-rust::git+https://github.com/TheCalmBoy/omniroute-rust.git#commit=498cc31f3c0a7442cf514de13ee8ca4a406a9f90
+	source = omniroute-rust::git+https://github.com/TheCalmBoy/omniroute-rust.git#commit=99275972fdf6e0c0e92ff2e359db236e6a042782
 	sha256sums = SKIP
 
 pkgname = omniroute-rust-gui
