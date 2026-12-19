@@ -1,7 +1,7 @@
 # Maintainer: TheCalmBoy <89049917+TheCalmBoy@users.noreply.github.com>
 pkgname=omniroute-rust
 pkgver=1.2.3
-pkgrel=6
+pkgrel=7
 pkgdesc='OpenAI-compatible multi-provider AI gateway written in Rust (test build)'
 arch=('x86_64')
 url='https://github.com/TheCalmBoy/omniroute-rust'
