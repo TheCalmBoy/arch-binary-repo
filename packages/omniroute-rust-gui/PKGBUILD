@@ -1,0 +1,28 @@
+# Maintainer: TheCalmBoy <89049917+TheCalmBoy@users.noreply.github.com>
+pkgname=omniroute-rust-gui
+pkgver=1.2.3
+pkgrel=2
+pkgdesc='OmniRoute desktop shell (Tauri window, tray, gateway supervisor) (test build)'
+arch=('x86_64')
+url='https://github.com/TheCalmBoy/omniroute-rust'
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'dbus' 'libsoup3'
+         'hicolor-icon-theme' 'omniroute-rust')
+makedepends=('rust' 'cargo' 'git')
+options=('!lto')
+_commit=6a470df1c060b836a45222448f816109e7b04f59
+source=("omniroute-rust::git+https://github.com/TheCalmBoy/omniroute-rust.git#commit=${_commit}")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir/omniroute-rust/src-tauri"
+  cargo build --release --locked
+}
+
+package() {
+  cd "$srcdir/omniroute-rust"
+  install -Dm755 src-tauri/target/release/omniroute-gui "$pkgdir/usr/bin/omniroute-gui"
+  install -Dm644 src-tauri/omniroute-gui.desktop "$pkgdir/usr/share/applications/omniroute-gui.desktop"
+  install -Dm644 src-tauri/icons/icon.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/omniroute-gui.png"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
