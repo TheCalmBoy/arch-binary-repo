@@ -16,7 +16,7 @@ sha256sums=('SKIP')
 
 build() {
   cd "$srcdir/omniroute-rust/src-tauri"
-  cargo build --release --locked
+  cargo build --release
 }
 
 package() {
