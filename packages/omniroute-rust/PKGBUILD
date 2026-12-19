@@ -11,7 +11,7 @@ makedepends=('rust' 'cargo' 'git')
 provides=('omniroute')
 conflicts=('omniroute-rust-bin')
 options=('!lto')
-_commit=c4d5a2f433b8b399bb18600b2ac1228e94ddbe94
+_commit=9166a873ce644dfc2ad065928a7dafbc2b51c07c
 source=("omniroute-rust::git+https://github.com/TheCalmBoy/omniroute-rust.git#commit=${_commit}")
 sha256sums=('SKIP')
 

@@ -13,7 +13,7 @@ pkgbase = omniroute-rust
 	provides = omniroute
 	conflicts = omniroute-rust-bin
 	options = !lto
-	source = omniroute-rust::git+https://github.com/TheCalmBoy/omniroute-rust.git#commit=c4d5a2f433b8b399bb18600b2ac1228e94ddbe94
+	source = omniroute-rust::git+https://github.com/TheCalmBoy/omniroute-rust.git#commit=9166a873ce644dfc2ad065928a7dafbc2b51c07c
 	sha256sums = SKIP
 
 pkgname = omniroute-rust
