@@ -1,7 +1,7 @@
 # Maintainer: TheCalmBoy <89049917+TheCalmBoy@users.noreply.github.com>
 pkgname=omniroute-rust
 pkgver=1.2.3
-pkgrel=13
+pkgrel=14
 pkgdesc='OpenAI-compatible multi-provider AI gateway written in Rust (test build)'
 arch=('x86_64')
 url='https://github.com/TheCalmBoy/omniroute-rust'
@@ -11,7 +11,7 @@ makedepends=('rust' 'cargo' 'git')
 provides=('omniroute')
 conflicts=('omniroute-rust-bin')
 options=('!lto')
-_commit=1715c42d2f1c84c8105a257154e929932dc8eacc
+_commit=8f8e00d8dcc59f02297a3963b67711aac1ffa6f1
 source=("omniroute-rust::git+https://github.com/TheCalmBoy/omniroute-rust.git#commit=${_commit}")
 sha256sums=('SKIP')
 
