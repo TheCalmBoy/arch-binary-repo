@@ -158,8 +158,17 @@ jobs:
           gh release view "$REPO_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create "$REPO_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
               --title "Pacman repository" --notes "Signed x86_64 Arch package repository."
-          gh release upload "$REPO_RELEASE_TAG" "${packages[@]}" \
-            --repo "$GITHUB_REPOSITORY" --clobber
+          changed_packages=()
+          for package in "${packages[@]}"; do
+            name=$(basename "$package")
+            if [[ ! -f "recovery/$name" ]] || ! cmp -s "$package" "recovery/$name"; then
+              changed_packages+=("$package")
+            fi
+          done
+          if ((${#changed_packages[@]})); then
+            gh release upload "$REPO_RELEASE_TAG" "${changed_packages[@]}" \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          fi
           gh release upload "$REPO_RELEASE_TAG" \
             "repository/$REPO_NAME.db.tar.zst" "repository/$REPO_NAME.db.tar.zst.sig" \
             "repository/$REPO_NAME.db" "repository/$REPO_NAME.db.sig" \
@@ -181,12 +190,15 @@ jobs:
              gh release view "$backup_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release delete "$backup_tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
           fi
-          while IFS= read -r asset; do
-            [[ "$asset" == *.pkg.tar.zst || "$asset" == *.pkg.tar.zst.sig ]] || continue
-            [[ -f "repository/$asset" ]] || \
+          prune_assets=$(gh release view "$REPO_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq '.assets[].name' \
+            | python3 scripts/release_retention.py repository/*.pkg.tar.zst)
+          if [[ -n "$prune_assets" ]]; then
+            while IFS= read -r asset; do
               gh release delete-asset "$REPO_RELEASE_TAG" "$asset" \
                 --repo "$GITHUB_REPOSITORY" --yes
-          done < <(gh release view "$REPO_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            done <<< "$prune_assets"
+          fi
       - uses: actions/upload-pages-artifact@v3
         if: steps.publish.outputs.published == 'true'
         with:
