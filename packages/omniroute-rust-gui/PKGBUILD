@@ -1,7 +1,7 @@
 # Maintainer: TheCalmBoy <89049917+TheCalmBoy@users.noreply.github.com>
 pkgname=omniroute-rust-gui
 pkgver=1.2.3
-pkgrel=17
+pkgrel=18
 pkgdesc='OmniRoute desktop shell (Tauri window, tray, gateway supervisor) (test build)'
 arch=('x86_64')
 url='https://github.com/TheCalmBoy/omniroute-rust'
@@ -10,7 +10,7 @@ depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'dbus' 'libsoup3'
          'hicolor-icon-theme' "omniroute-rust>=${pkgver}-${pkgrel}")
 makedepends=('rust' 'cargo' 'git')
 options=('!lto')
-_commit=d3bd43479b703f1b525698c8b98f0d80f1f3abb4
+_commit=af9df253229e36d227db34580063fe671926bf83
 source=("omniroute-rust::git+https://github.com/TheCalmBoy/omniroute-rust.git#commit=${_commit}")
 sha256sums=('SKIP')
 
