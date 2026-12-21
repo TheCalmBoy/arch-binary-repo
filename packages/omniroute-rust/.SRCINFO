@@ -1,7 +1,7 @@
 pkgbase = omniroute-rust
 	pkgdesc = OpenAI-compatible multi-provider AI gateway written in Rust (test build)
 	pkgver = 1.2.3
-	pkgrel = 25
+	pkgrel = 26
 	url = https://github.com/TheCalmBoy/omniroute-rust
 	arch = x86_64
 	license = MIT
@@ -13,7 +13,7 @@ pkgbase = omniroute-rust
 	provides = omniroute
 	conflicts = omniroute-rust-bin
 	options = !lto
-	source = omniroute-rust::git+https://github.com/TheCalmBoy/omniroute-rust.git#commit=9deb58a546e0d9186d3e43a2cf3a130c2501692e
+	source = omniroute-rust::git+https://github.com/TheCalmBoy/omniroute-rust.git#commit=e3a28d93ca75a697361163180e9ffb14ba2aebaa
 	sha256sums = SKIP
 
 pkgname = omniroute-rust
