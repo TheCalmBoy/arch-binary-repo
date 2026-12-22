@@ -1,0 +1,18 @@
+# Echo-only scriptlet: no actions run as root.
+
+post_install() {
+  echo "==> omniroute-rust-gui installed. Launch 'OmniRoute' from your"
+  echo "    desktop, or run: omniroute-gui"
+  echo "    First run: change the dashboard password (CHANGEME)."
+}
+
+post_upgrade() {
+  echo "==> omniroute-rust-gui upgraded. Quit and relaunch the GUI so"
+  echo "    it supervises the gateway with the new shell; restart the"
+  echo "    gateway itself if it was also upgraded."
+}
+
+post_remove() {
+  echo "==> omniroute-rust-gui removed. Gateway data remains in"
+  echo "    ~/.omniroute-rust; the gateway package is unaffected."
+}

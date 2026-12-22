@@ -1,0 +1,25 @@
+# Echo-only scriptlet: no actions run as root, these messages exist
+# because install/upgrade/remove were previously silent exactly where
+# the operator needed a hint (enable, restart, leftover data).
+
+post_install() {
+  echo "==> omniroute-rust installed. Start it with:"
+  echo "      systemctl --user enable --now omniroute-rust"
+  echo "    The unit creates ~/.omniroute-rust (0700) on first start."
+  echo "    Dashboard: http://127.0.0.1:20129 (password CHANGEME until"
+  echo "    you change it in the dashboard; loopback-only by default)."
+}
+
+post_upgrade() {
+  echo "==> omniroute-rust upgraded. A running gateway keeps executing"
+  echo "    the old binary until restarted:"
+  echo "      systemctl --user restart omniroute-rust"
+  echo "    Verify the new build with: omniroute --version"
+}
+
+post_remove() {
+  echo "==> omniroute-rust removed. Your data (credentials, history)"
+  echo "    remains in ~/.omniroute-rust; delete it manually if wanted."
+  echo "    If the user service was enabled, its symlink may dangle:"
+  echo "      systemctl --user disable omniroute-rust"
+}

@@ -1,29 +1,43 @@
 # Maintainer: TheCalmBoy <89049917+TheCalmBoy@users.noreply.github.com>
 pkgname=omniroute-rust
 pkgver=1.2.3
-pkgrel=26
-pkgdesc='OpenAI-compatible multi-provider AI gateway written in Rust (test build)'
+pkgrel=27
+pkgdesc='OpenAI-compatible multi-provider AI gateway written in Rust'
 arch=('x86_64')
 url='https://github.com/TheCalmBoy/omniroute-rust'
 license=('MIT')
 depends=('gcc-libs' 'glibc')
 makedepends=('rust' 'cargo' 'git')
+# Channel identity: this repo ships the gateway as 'omniroute-rust',
+# the release recipe as 'omniroute-rust-bin'; conflict by name so
+# switching channels is a clean replacement, not a file clash.
+# Versioned virtual provides land later, with both channels
+# providing them together.
 provides=('omniroute')
-conflicts=('omniroute-rust-bin')
+conflicts=('omniroute' 'omniroute-rust-bin')
+install=omniroute-rust.install
 options=('!lto')
-_commit=e3a28d93ca75a697361163180e9ffb14ba2aebaa
+_commit=5e6ee4b7ad13f66f9f2b93df12716a8565e4dcfe
 source=("omniroute-rust::git+https://github.com/TheCalmBoy/omniroute-rust.git#commit=${_commit}")
 sha256sums=('SKIP')
 
 build() {
   cd "$srcdir/omniroute-rust"
-  cargo build --release --locked --all-features
+  OMNIROUTE_BUILD_ID="${_commit:0:12}" \
+    cargo build --release --locked --all-features
 }
 
 package() {
   cd "$srcdir/omniroute-rust"
   install -Dm755 target/release/omniroute "$pkgdir/usr/bin/omniroute"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 THIRD-PARTY-NOTICES.md \
+    "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-NOTICES.md"
   install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
-  install -Dm644 packaging/arch/omniroute-rust.service "$pkgdir/usr/lib/systemd/user/omniroute-rust.service"
+  install -Dm644 packaging/arch/omniroute-rust.service \
+    "$pkgdir/usr/lib/systemd/user/omniroute-rust.service"
+  # user-tmpfiles.d, not tmpfiles.d: the system instance would expand
+  # %h to /root and create the dir in the wrong home.
+  install -Dm644 packaging/arch/omniroute-rust.tmpfiles \
+    "$pkgdir/usr/lib/user-tmpfiles.d/omniroute-rust.conf"
 }
