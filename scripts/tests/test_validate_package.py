@@ -377,5 +377,40 @@ class PayloadScanTests(unittest.TestCase):
         self.assertEqual(validate_package.scan_stream(stream)["desktop"], [])
 
 
+class DependencyResolutionGateTests(unittest.TestCase):
+    """The clean-install gate: unresolvable depends must fail the build."""
+
+    def run_verify(self, unsatisfied, resolvable):
+        import subprocess as sp
+        from unittest import mock
+
+        def fake_run(args, **kwargs):
+            if args[:2] == ["pacman", "-T"]:
+                return sp.CompletedProcess(args, 1, "\n".join(unsatisfied) + "\n", "")
+            if args[:2] == ["pacman", "-S"]:
+                ok = args[-1] in resolvable
+                return sp.CompletedProcess(args, 0 if ok else 1, "", "")
+            raise AssertionError(args)
+
+        with mock.patch.object(validate_package.subprocess, "run", fake_run):
+            validate_package.verify_dependencies(
+                list(unsatisfied), own_packages={"omniroute-rust"})
+
+    def test_unresolvable_dependency_fails(self):
+        with self.assertRaises(SystemExit) as ctx:
+            self.run_verify(["javascriptcoregtk-4.1"], resolvable=set())
+        self.assertIn("javascriptcoregtk-4.1", str(ctx.exception))
+
+    def test_own_repo_dependency_is_exempt(self):
+        self.run_verify(["omniroute-rust>=1.2.3"], resolvable=set())
+
+    def test_allowlisted_external_dependency_is_exempt(self):
+        self.run_verify(["aria2-next-bin"], resolvable=set())
+
+    def test_resolvable_but_not_installed_fails(self):
+        with self.assertRaises(SystemExit):
+            self.run_verify(["gtk3"], resolvable={"gtk3"})
+
+
 if __name__ == "__main__":
     unittest.main()
