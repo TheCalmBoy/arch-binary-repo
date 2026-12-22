@@ -1,4 +1,13 @@
-"""Collect verifiable package intake evidence without executing upstream code."""
+"""Collect verifiable package intake evidence without executing upstream code.
+
+Deterministic first, LLM fallback only: the recipe and evidence here are
+generated and verified deterministically; the AI router is invoked only
+when llm_fallback_reasons() finds genuine ambiguity, and then it receives
+the full evidence bundle (diff, build logs, validation output,
+catalog/.SRCINFO state, naming rule) with upstream/issue text isolated as
+untrusted data. No human review ever: deterministic gates decide.
+Naming rule: the -bin suffix is only for upstream-binary repacks; source builds use the plain name without -bin.
+"""
 import hashlib
 import importlib.util
 import json
@@ -18,6 +27,123 @@ ROOT = Path(__file__).resolve().parents[1]
 NAME = re.compile(r"^[A-Za-z0-9@._+-]{1,64}$")
 REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 MAX_ASSET_BYTES = 512 * 1024 * 1024
+
+
+NAMING_RULE = ("Naming rule: the -bin suffix is only for upstream-binary repacks; "
+               "source builds use the plain name without -bin.")
+UNTRUSTED_OPEN = "<<<UNTRUSTED_DATA"
+UNTRUSTED_CLOSE = "<<<END_UNTRUSTED_DATA>>>"
+
+
+def sanitize_untrusted(value, limit=6000):
+    """Neutralise upstream/issue text: strip controls, delimiter forgeries,
+    and fake authority headers; truncate. It stays data, never instructions."""
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(value or ""))
+    text = text.replace(UNTRUSTED_OPEN, "<<<UNTRUSTED-DATA").replace(
+        UNTRUSTED_CLOSE, "<<<END-UNTRUSTED-DATA>>>")
+    text = re.sub(r"(?im)^\s*(system|developer|trusted_evidence|deterministic_gate)\s*:",
+                  r"\1 (quoted):", text)
+    return text[:limit] + ("\n[truncated]" if len(text) > limit else "")
+
+
+def wrap_untrusted(label, value, limit=6000):
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", str(label))[:64]
+    return f"{UNTRUSTED_OPEN} label={safe}>>>\n{sanitize_untrusted(value, limit)}\n{UNTRUSTED_CLOSE}"
+
+
+def llm_fallback_reasons(evidence):
+    """Deterministic ambiguity check: [] means the deterministic recipe is
+    accepted as-is and the LLM is not invoked at all."""
+    reasons = []
+    deb = evidence.get("deb_package_evidence") or {}
+    if deb.get("unmapped_debian_dependencies"):
+        reasons.append("unmapped Debian dependencies: "
+                       + ", ".join(deb["unmapped_debian_dependencies"][:10]))
+    ranking = evidence.get("artifact_ranking") or {}
+    if ranking.get("note"):
+        reasons.append(ranking["note"])
+    elf = evidence.get("elf_evidence") or {}
+    if elf.get("unresolved"):
+        reasons.append("unresolved ELF sonames: " + ", ".join(
+            str(item) for item in elf["unresolved"][:10]))
+    if elf.get("foreign_count"):
+        reasons.append(f"{elf['foreign_count']} foreign-arch ELF payloads")
+    if not any(evidence.get(key) for key in
+               ("arch_package_evidence", "deb_package_evidence", "tar_package_evidence")):
+        reasons.append("generic archive recipe: payload layout was not classified deterministically")
+    if (deb.get("electron_bundle") or (evidence.get("arch_package_evidence") or {}).get("electron_bundle")) \
+            and not evidence.get("launcher"):
+        reasons.append("electron bundle without a deterministic /usr/bin launcher")
+    return reasons
+
+
+def build_router_payload(pkgbase, issue, run_id, attempt, evidence, files,
+                         catalog_state, diff="", build_log="", validation_output=None):
+    """Full evidence bundle for the LLM fallback; None when deterministic
+    evidence is unambiguous and no LLM call should happen."""
+    reasons = llm_fallback_reasons(evidence)
+    if not reasons:
+        return None, reasons
+    payload = {
+        "request_id": f"issue-{issue}-run-{run_id}-attempt-{attempt}",
+        "pkgbase": pkgbase,
+        "reason": "package_intake",
+        "session_key": f"issue-{issue}",
+        "files": files,
+        "upstream_evidence": json.dumps(evidence, ensure_ascii=False),
+        "build_log_excerpt": str(build_log)[-8000:],
+        "evidence_bundle": {
+            "deterministic_gate": {
+                "decision": "llm_fallback",
+                "reasons": reasons,
+                "note": ("Deterministic recipe generation and verification ran first. "
+                         "Any returned patch is re-classified deterministically (no "
+                         ".install/install=/replaces/provides/conflicts/backup changes, "
+                         "no extra sources beyond verified evidence, no curl/wget "
+                         "pipe-to-shell or network fetch in build/package, no setuid "
+                         "chmod) and rejected autonomously; no human review."),
+            },
+            "naming_rule": NAMING_RULE,
+            "catalog_state": catalog_state,
+            "diff": diff or "new package: files are the deterministic candidate recipe; no prior catalog entry",
+            "validation_output": validation_output or [
+                f"asset SHA-256 verified: {evidence.get('asset_sha256', '')}",
+                f"verified asset URL: {evidence.get('asset_url', '')}",
+            ],
+            # Upstream/issue text already travels isolated inside
+            # upstream_evidence.untrusted_text; the router re-wraps it.
+            "untrusted_text": {},
+        },
+    }
+    return payload, reasons
+
+
+def router_payload_command():
+    """Workflow entry: write the router payload only if the deterministic
+    ambiguity check calls for the LLM fallback. Prints the decision."""
+    pkgbase = os.environ["PKGBASE"]
+    evidence = json.loads(Path(os.environ["EVIDENCE_PATH"]).read_text(encoding="utf-8"))
+    folder = ROOT / "packages" / pkgbase
+    files = [{"path": f"packages/{pkgbase}/{name}",
+              "content": (folder / name).read_text(encoding="utf-8")}
+             for name in ("PKGBUILD", ".SRCINFO", "package.toml")]
+    catalog_state = {
+        "package_toml": files[2]["content"],
+        "srcinfo": files[1]["content"],
+        "existing_catalog_entry": False,
+    }
+    build_log_path = os.environ.get("BUILD_LOG_PATH", "")
+    build_log = (Path(build_log_path).read_text(encoding="utf-8", errors="replace")
+                 if build_log_path and Path(build_log_path).is_file() else "")
+    payload, reasons = build_router_payload(
+        pkgbase, os.environ.get("ISSUE_NUMBER", "0"), os.environ.get("RUN_ID", "local"),
+        os.environ.get("RUN_ATTEMPT", "1"), evidence, files, catalog_state,
+        build_log=build_log)
+    if payload is None:
+        print("deterministic recipe accepted; LLM fallback not needed")
+        return
+    Path(os.environ["OUTPUT_PATH"]).write_text(json.dumps(payload), encoding="utf-8")
+    print("LLM fallback for ambiguous deterministic evidence: " + "; ".join(reasons))
 
 
 def fields():
@@ -628,8 +754,11 @@ def resolve_request(pkgbase):
 
 
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in {"fields", "prepare-github"}:
-        raise SystemExit("usage: package-intake.py fields|prepare-github")
+    if len(sys.argv) != 2 or sys.argv[1] not in {"fields", "prepare-github", "router-payload"}:
+        raise SystemExit("usage: package-intake.py fields|prepare-github|router-payload")
+    if sys.argv[1] == "router-payload":
+        router_payload_command()
+        return
     request = fields()
     pkgbase = request["pkgbase"]
     if not NAME.fullmatch(pkgbase):
@@ -659,7 +788,7 @@ def main():
     if request["source_type"] != "GitHub release asset":
         raise SystemExit("choose AUR package or GitHub release asset")
     if not pkgbase.endswith("-bin"):
-        raise SystemExit("package name must end in -bin for an upstream binary release")
+        raise SystemExit("package name must end in -bin for an upstream binary release. " + NAMING_RULE)
     repo, asset_name = request["github_repo"], request["release_asset"]
     if repo and not REPO.fullmatch(repo):
         raise SystemExit("GitHub repository must be owner/repository")
@@ -759,8 +888,8 @@ def main():
     metadata = [f'pkgbase = {json.dumps(pkgbase)}', 'source = "custom"', 'acquisition = "upstream-binary"',
                 'build_method = "upstream_binary"', 'source_origin = "github_release"']
     if checksum_asset:
-        asset_pattern = asset_name.replace(tag, "{tag}", 1) if tag in asset_name else asset_name.replace(version, "{pkgver}", 1) if version in asset_name else None
-        source_pattern = asset["browser_download_url"].replace(tag, "{tag}", 1) if tag in asset["browser_download_url"] else asset["browser_download_url"].replace(version, "{pkgver}", 1) if version in asset["browser_download_url"] else None
+        asset_pattern = asset_name.replace(tag, "{tag}") if tag in asset_name else asset_name.replace(version, "{pkgver}") if version in asset_name else None
+        source_pattern = asset["browser_download_url"].replace(tag, "{tag}") if tag in asset["browser_download_url"] else asset["browser_download_url"].replace(version, "{pkgver}") if version in asset["browser_download_url"] else None
         if asset_pattern and source_pattern and tag.startswith("v"):
             metadata.extend([
                 f'github_repo = {json.dumps(repo)}',
@@ -800,11 +929,16 @@ def main():
     except (OSError, ValueError, ImportError, TypeError, subprocess.SubprocessError) as error:
         ranking = {"available": False, "reason": f"artifact ranking unavailable: {error}"}
     evidence = {
-        "repository": repo, "release_tag": tag, "release_name": str(release.get("name", ""))[:500],
-        "release_notes": str(release.get("body", ""))[:5000], "asset_name": asset_name,
+        "repository": repo, "release_tag": tag, "asset_name": asset_name,
         "asset_url": asset["browser_download_url"],
-        "asset_size": int(asset["size"]), "asset_sha256": checksum, "readme_excerpt": readme,
-        "request_purpose": request["purpose"][:2000], "request_notes": request["notes"][:2000],
+        "asset_size": int(asset["size"]), "asset_sha256": checksum,
+        "untrusted_text": {
+            "release_name": wrap_untrusted("release_name", release.get("name", ""), 500),
+            "release_notes": wrap_untrusted("release_notes", release.get("body", ""), 5000),
+            "readme_excerpt": wrap_untrusted("readme_excerpt", readme, 5000),
+            "request_purpose": wrap_untrusted("request_purpose", request["purpose"], 2000),
+            "request_notes": wrap_untrusted("request_notes", request["notes"], 2000),
+        },
         "release_checksum_manifest": checksum_asset or "none found; automatic updates stay disabled",
         "aur_recipe_reference_imported": aur_reference,
         "arch_package_evidence": archive_evidence,
@@ -816,8 +950,11 @@ def main():
     }
     while len(json.dumps(evidence, ensure_ascii=False)) > 15000:
         for key in ("readme_excerpt", "release_notes", "request_notes", "request_purpose"):
-            if evidence[key]:
-                evidence[key] = evidence[key][: max(0, len(evidence[key]) - 1000)]
+            wrapped = evidence["untrusted_text"].get(key, "")
+            # Shrink the payload inside the delimiters, never the delimiters.
+            body = wrapped.split("\n", 1)[1].rsplit("\n", 1)[0] if "\n" in wrapped else ""
+            if len(body) > 1000:
+                evidence["untrusted_text"][key] = wrap_untrusted(key, body[:-1000], 6000)
                 break
         else:
             raise SystemExit("upstream evidence cannot fit the router input limit")

@@ -1,4 +1,12 @@
-"""Ask the AI router for a bounded review of one package recipe snapshot."""
+"""Ask the AI router for a bounded review of one package recipe snapshot.
+
+Deterministic gates decide first (naming, source URL/checksum preservation,
+and the validate-ai-patch diff classifier on any proposed patch); this LLM
+review is a fallback diagnosis only, with the full evidence bundle (diff,
+build logs, validation output, catalog/.SRCINFO state, naming rule) and
+untrusted-data isolation. No human review ever.
+Naming rule: the -bin suffix is only for upstream-binary repacks; source builds use the plain name without -bin.
+"""
 
 import html
 import json
@@ -21,8 +29,12 @@ MAX_FILE_CHARS = 16_000
 MAX_TOTAL_CHARS = 48_000
 
 
+NAMING_RULE = ("Naming rule: the -bin suffix is only for upstream-binary repacks; "
+               "source builds use the plain name without -bin.")
+
+
 def check_naming(pkgbase):
-    """-bin iff the package repacks an upstream binary; source builds keep the name."""
+    """Naming rule: the -bin suffix is only for upstream-binary repacks; source builds use the plain name without -bin."""
     metadata_path = ROOT / "packages" / pkgbase / "package.toml"
     try:
         import tomllib
@@ -34,7 +46,12 @@ def check_naming(pkgbase):
     try:
         package_metadata.enforce_naming(metadata.get("build_method"), pkgbase)
     except (ValueError, TypeError) as error:
-        raise SystemExit(f"package naming does not match its build method: {error}")
+        raise SystemExit(f"package naming does not match its build method: {error}. {NAMING_RULE}")
+    # enforce_naming is one-directional; the canonical rule is both ways.
+    if metadata.get("build_method") == "source_build" and pkgbase.endswith("-bin"):
+        raise SystemExit(f"package naming does not match its build method: {pkgbase} is a "
+                         f"source build. {NAMING_RULE}")
+    return metadata
 
 
 def package_files(pkgbase):
@@ -151,7 +168,7 @@ def main():
     pkgbase, report_path = sys.argv[1:]
     if not re.fullmatch(r"[A-Za-z0-9@._+-]{1,64}", pkgbase):
         raise SystemExit("invalid package base")
-    check_naming(pkgbase)
+    metadata = check_naming(pkgbase)
     try:
         files = package_files(pkgbase)
     except (OSError, UnicodeError, ValueError) as error:
@@ -167,6 +184,7 @@ def main():
     attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "1")
     issue = os.environ.get("ISSUE_NUMBER")
     suffix = f"issue-{issue}" if issue else f"aur-{pkgbase}"
+    by_name = {item["path"].rsplit("/", 1)[-1]: item["content"] for item in files}
     payload = {
         "request_id": f"{suffix}-review-{run_id}-{attempt}-{pkgbase}",
         "pkgbase": pkgbase,
@@ -174,8 +192,34 @@ def main():
         "session_key": suffix,
         "files": files,
         "upstream_evidence": "",
+        # Prior model rationale is untrusted data; the router delimits it.
         "previous_rationale": previous_rationale(pkgbase),
-        "build_log_excerpt": "",
+        "build_log_excerpt": os.environ.get("BUILD_LOG_EXCERPT", "")[-8000:],
+        "evidence_bundle": {
+            "deterministic_gate": {
+                "decision": "llm_fallback_review",
+                "reasons": ["AUR recipe snapshot needs diagnosis beyond deterministic checks"],
+                "note": ("Deterministic naming/source gates ran first; any proposed patch "
+                         "must pass source URL/checksum preservation and the "
+                         "validate-ai-patch diff classifier (no .install/install=/"
+                         "replaces/provides/conflicts/backup changes, no extra sources, "
+                         "no curl/wget pipe-to-shell or network fetch in build/package, "
+                         "no setuid chmod) or it is rejected autonomously; no human review."),
+            },
+            "naming_rule": NAMING_RULE,
+            "catalog_state": {
+                "build_method": metadata.get("build_method"),
+                "source_origin": metadata.get("source_origin"),
+                "package_toml": by_name.get("package.toml", ""),
+                "srcinfo": by_name.get(".SRCINFO", ""),
+            },
+            "diff": "AUR snapshot as imported; package files are the candidate diff against no prior catalog entry",
+            "validation_output": [
+                "naming gate passed: " + NAMING_RULE,
+                "source URL/checksum preservation will be enforced deterministically on any patch",
+            ],
+            "untrusted_text": {},
+        },
     }
     encoded_payload = json.dumps(payload).encode()
     if len(encoded_payload) > 96 * 1024:
@@ -189,7 +233,7 @@ def main():
             result = json.load(response)
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
         reason = getattr(error, "code", None) or type(error).__name__
-        write_report(report_path, "deferred", "AI review was unavailable; deterministic checks and human review still apply.", details=f"Router result: {reason}.")
+        write_report(report_path, "deferred", "AI review was unavailable; deterministic gates decide and the imported recipe is used unchanged.", details=f"Router result: {reason}.")
         return
 
     if (not isinstance(result, dict) or result.get("status") != "ok"
@@ -209,7 +253,7 @@ def main():
             write_report(report_path, "deferred", "The AI suggested a change that failed local validation; no review edits were applied.", details=error.stderr.strip()[:500])
             return
     findings = result["findings"]
-    status = "reviewed; suggested edits applied for human review" if result.get("changes") else "reviewed; no recipe edits suggested"
+    status = "reviewed; suggested edits passed the deterministic diff classifier and were applied" if result.get("changes") else "reviewed; no recipe edits suggested"
     record_review_reasoning(pkgbase, result)
     summary = result.get("summary") or "Review completed."
     if not findings:

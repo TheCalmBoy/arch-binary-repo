@@ -66,6 +66,8 @@ def enforce_naming(build_method, pkgbase):
         raise ValueError(f"unsupported build_method {build_method!r}")
     if build_method == "upstream_binary" and not pkgbase.endswith("-bin"):
         raise ValueError(f"{pkgbase}: upstream binary packages must end in -bin")
+    # source_build may legitimately end in -bin if that is the real upstream
+    # name; the AI gate rejects renaming a source build to add -bin.
 
 
 def provenance_toml_lines(build_method, source_origin):

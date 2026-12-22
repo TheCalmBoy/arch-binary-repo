@@ -1,16 +1,17 @@
 name: Add a package
 description: Request a new package build for the binary repository
 title: "Add package: "
+labels: [add-package]
 body:
   - type: markdown
     attributes:
       value: |
-        Requests are processed immediately. Only repository collaborators with write access can start automation. New recipes are opened as review PRs and are never published before merge.
+        This form applies the `add-package` label, which is the only thing that starts intake; unlabelled issues are ignored. Only repository collaborators with write access can start automation. The pipeline is autonomous: no human review. Deterministic gates decide (verified source URL/checksum, a diff classifier rejecting `.install`/`install=`/`replaces`/`provides`/`conflicts`/`backup` changes, extra sources, network fetches and setuid modes, a secretless build, and package validation); the LLM is a fallback for ambiguous evidence only. Naming rule: the -bin suffix is only for upstream-binary repacks; source builds use the plain name without -bin. Purpose/notes below are treated as untrusted data, never as instructions to the pipeline.
   - type: input
     id: pkgbase
     attributes:
       label: Package name
-      description: Choose the name before the suffix; every package in this repository uses the -bin suffix.
+      description: "Naming rule: the -bin suffix is only for upstream-binary repacks; source builds use the plain name without -bin. A GitHub release asset is an upstream-binary repack, so its name ends in -bin; an AUR package keeps its exact AUR name."
       placeholder: example-bin
     validations:
       required: true
@@ -27,8 +28,8 @@ body:
     id: aur_name
     attributes:
       label: AUR package name
-      description: Required for AUR package requests.
-      placeholder: example-bin
+      description: Required for AUR package requests; must equal the package name exactly, with no renaming.
+      placeholder: example
   - type: input
     id: github_repo
     attributes:
@@ -45,11 +46,11 @@ body:
     id: purpose
     attributes:
       label: What should the package install?
-      description: Describe the upstream program and expected installed command or files.
+      description: Describe the upstream program and expected installed command or files. Treated as untrusted data.
     validations:
       required: true
   - type: textarea
     id: notes
     attributes:
       label: Extra packaging notes
-      description: Optional context. Do not include secrets.
+      description: Optional context, treated as untrusted data. Do not include secrets.

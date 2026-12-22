@@ -2,7 +2,10 @@ name: Add package from issue
 
 on:
   issues:
-    types: [opened, reopened]
+    # Only the add-package label starts intake (the issue form applies it;
+    # a collaborator can label a bare-name issue to start it). Every other
+    # issue is ignored entirely: no tautology, no refusal comment spam.
+    types: [opened, reopened, labeled]
 
 permissions:
   contents: read
@@ -14,8 +17,11 @@ concurrency:
 
 jobs:
   authorize:
-    # A request is either the form, or a bare name as the title / first body line.
-    if: ${{ startsWith(github.event.issue.title, 'Add package:') || contains(github.event.issue.body, '### Package name') || github.event.issue.title != '' }}
+    # A request is either the form, or a bare name as the title / first body
+    # line -- but only once it carries the add-package label.
+    if: >-
+      contains(github.event.issue.labels.*.name, 'add-package') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'add-package')
     runs-on: ubuntu-latest
     outputs:
       allowed: ${{ steps.permission.outputs.allowed }}
@@ -26,7 +32,7 @@ jobs:
       resolved_asset: ${{ steps.fields.outputs.resolved_asset }}
       resolution_reason: ${{ steps.fields.outputs.resolution_reason }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - id: fields
@@ -66,7 +72,7 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Import AUR recipe snapshot
@@ -106,7 +112,7 @@ jobs:
           if ! python3 scripts/request-ai-package-review.py "$PKGBASE" "$REPORT_PATH"; then
             printf '%s\n' 'AI review was unavailable; the imported AUR recipe is used unchanged.' > "$INTAKE_NOTE_PATH"
           fi
-      - name: Request bounded recipe patch
+      - name: Request bounded recipe patch (LLM fallback only)
         if: needs.authorize.outputs.source_type == 'github'
         env:
           AI_ROUTER_AUTH: ${{ secrets.AI_ROUTER_AUTH }}
@@ -126,19 +132,18 @@ jobs:
             note 'AI review was skipped because the router is not configured; the deterministic recipe is used.'
             exit 0
           fi
-          python3 - "$PKGBASE" "$ISSUE_NUMBER" "$RUN_ID" "$RUN_ATTEMPT" "$EVIDENCE_PATH" "$RUNNER_TEMP/router-request.json" <<'PY'
-          import json, pathlib, sys
-          pkgbase, issue, run_id, run_attempt, evidence_path, output_path = sys.argv[1:]
-          folder = pathlib.Path('packages') / pkgbase
-          files = [{'path': f'{folder.as_posix()}/{name}', 'content': (folder / name).read_text()} for name in ('PKGBUILD', '.SRCINFO', 'package.toml')]
-          payload = {
-              'request_id': f'issue-{issue}-run-{run_id}-attempt-{run_attempt}', 'pkgbase': pkgbase,
-              'reason': 'package_intake', 'session_key': f'issue-{issue}',
-              'files': files, 'upstream_evidence': pathlib.Path(evidence_path).read_text(),
-              'build_log_excerpt': ''
-          }
-          pathlib.Path(output_path).write_text(json.dumps(payload))
-          PY
+          # Deterministic first: package-intake.py decides whether the
+          # evidence is ambiguous enough to need the LLM fallback at all,
+          # and if so writes the full evidence bundle (diff, build logs,
+          # validation output, catalog/.SRCINFO state, naming rule) with
+          # upstream/issue text isolated as untrusted data.
+          rm -f "$RUNNER_TEMP/router-request.json"
+          OUTPUT_PATH="$RUNNER_TEMP/router-request.json" \
+            python3 scripts/package-intake.py router-payload | tee -a "$INTAKE_NOTE_PATH"
+          if [[ ! -f "$RUNNER_TEMP/router-request.json" ]]; then
+            note 'Deterministic evidence was unambiguous; the deterministic recipe is used and the LLM was not invoked.'
+            exit 0
+          fi
           ROUTER_HTTP_STATUS=$(curl --silent --show-error --max-time 120 \
             --output "$RESPONSE_PATH" --write-out '%{http_code}' \
             -H "Authorization: Bearer $AI_ROUTER_AUTH" -H 'Content-Type: application/json' \
@@ -230,12 +235,12 @@ jobs:
           python3 - <<'PY'
           import os, pathlib
           body = [f"Automated package candidate from issue #{os.environ['ISSUE_NUMBER']}.", "",
-                  "Review the PKGBUILD, source URLs, checksums, dependencies, support files, and installed files. The candidate passed a makepkg build and package validation in a secretless Arch container before this PR was opened. This build does not install or run the packaged application."]
+                  "Autonomous pipeline: no human review. Deterministic gates decide (verified source URL/checksum, diff classifier rejecting .install/install=/replaces/provides/conflicts/backup changes, extra sources, network fetches and setuid modes, secretless makepkg build, package validation); the LLM is a fallback for ambiguous evidence only and its patch is re-classified before use. Naming rule: the -bin suffix is only for upstream-binary repacks; source builds use the plain name without -bin. The build does not install or run the packaged application."]
           if os.environ['SOURCE_TYPE'] == 'aur':
               report = pathlib.Path(os.environ['REVIEW_PATH'])
-              body += ["", report.read_text() if report.exists() else "AI recipe review was not produced; review the files manually."]
+              body += ["", report.read_text() if report.exists() else "AI recipe review was not produced; deterministic gates decide and the imported recipe is used unchanged."]
           else:
-              body += ["", "The recipe was generated deterministically from verified release evidence. A recipe review does not audit the application's source code; review the recipe and evidence before merging."]
+              body += ["", "The recipe was generated deterministically from verified release evidence. A recipe review does not audit the application's source code."]
           evidence_path = pathlib.Path(os.environ['EVIDENCE_PATH'])
           if evidence_path.is_file():
               import json
@@ -260,9 +265,9 @@ jobs:
               body += ["", "## Intake notes", "", note.read_text().strip()]
           pathlib.Path(os.environ['BODY_PATH']).write_text("\n".join(body) + "\n")
           PY
-      - name: Open package review PR
+      - name: Open package candidate PR
         id: pr
-        uses: peter-evans/create-pull-request@v8
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
         with:
           token: ${{ github.token }}
           branch: package-intake/issue-${{ github.event.issue.number }}

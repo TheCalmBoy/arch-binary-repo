@@ -1,4 +1,11 @@
-"""Validate and apply a bounded JSON patch returned by the AI router."""
+"""Validate and apply a bounded JSON patch returned by the AI router.
+
+Deterministic gate first, LLM fallback only: this classifier decides, with no
+human review ever. A patch that introduces/changes a root scriptlet, package
+relations, extra sources, network fetches, or setuid modes is rejected
+autonomously and the caller falls back to the deterministic recipe.
+Naming rule: the -bin suffix is only for upstream-binary repacks; source builds use the plain name without -bin.
+"""
 import json
 import re
 import sys
@@ -13,6 +20,138 @@ ROOT = Path(__file__).resolve().parents[1]
 ALLOWED = {"PKGBUILD", ".SRCINFO", "package.toml", "README.md", "install.sh"}
 MAX_FILE_BYTES = 24 * 1024
 MAX_TOTAL_BYTES = 32 * 1024
+
+NAMING_RULE = ("Naming rule: the -bin suffix is only for upstream-binary repacks; "
+               "source builds use the plain name without -bin.")
+# Fields an AI patch may never introduce or change: they decide what pacman
+# runs as root (.install/install=) or which other packages this one displaces.
+FORBIDDEN_FIELDS = ("install", "replaces", "provides", "conflicts", "backup")
+IDENTITY_FIELDS = ("pkgbase", "pkgname")
+CHECKSUM_FIELDS = ("md5sums", "sha1sums", "sha224sums", "sha256sums",
+                   "sha384sums", "sha512sums", "b2sums")
+URL_RE = re.compile(r"https?://[^\s\"'<>)\]]+")
+FETCH_RE = re.compile(r"(?<![\w./-])(curl|wget|aria2c)(?![\w-])|\bgit\s+(clone|fetch|pull)\b|"
+                      r"\b(pip|pip3)\s+(install|download)\b|\bnpm\s+(install|ci)\b|"
+                      r"\byarn\s+(add|install)\b|\bgo\s+get\b|\bcargo\s+install\b")
+PIPE_SHELL_RE = re.compile(r"\|\s*(sudo\s+)?(sh|bash|zsh|dash)\b|\beval\s+\$\(|"
+                           r"\b(base64\s+(-d|--decode)|xxd\s+-r)\b[^\n]*\|")
+SETUID_RE = re.compile(
+    r"\bchmod\b[^\n#]*?(?:\b[ugoa]*\+s\b|\b[2467][0-7]{3}\b)|"
+    r"\binstall\b[^\n#]*?(?:-[A-Za-z]*m\s*|--mode[= ])[2467][0-7]{3}\b|"
+    r"\bchmod\b[^\n#]*?\b777\b")
+SCRIPTLET_FN_RE = re.compile(r"(?m)^\s*(pre|post)_(install|upgrade|remove)\s*\(\s*\)")
+
+
+def _tokens(text):
+    """Shell-ish tokens of an array/scalar body, quotes stripped."""
+    return {token.strip("\"'") for token in re.findall(r"[^\s()]+", text) if token.strip("\"'")}
+
+
+def _field_values(name, content, srcinfo):
+    """All values assigned to `name` in a PKGBUILD (arrays incl. +=, scalars)
+    or in .SRCINFO (`name = value` lines)."""
+    values = set()
+    if srcinfo:
+        for line in content.splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip() == name:
+                values |= _tokens(value)
+        return values
+    pattern = re.compile(
+        rf"(?ms)^[ \t]*{re.escape(name)}\s*\+?=\s*(\([^)]*\)|[^\n#]*)")
+    for match in pattern.finditer(content):
+        values |= _tokens(match.group(1))
+    # Split-package functions assign e.g. provides=() inside package_<name>().
+    inner = re.compile(rf"(?ms)^[ \t]+{re.escape(name)}\s*\+?=\s*(\([^)]*\)|[^\n#]*)")
+    for match in inner.finditer(content):
+        values |= _tokens(match.group(1))
+    return values
+
+
+def _introduced_lines(original, proposed):
+    old = {line.strip() for line in original.splitlines() if line.strip()}
+    return [line for line in proposed.splitlines()
+            if line.strip() and line.strip() not in old
+            and not line.strip().startswith("#")]
+
+
+def _function_bodies(content):
+    """(name, body) for build/package/prepare/check/package_* functions."""
+    bodies = []
+    for match in re.finditer(r"(?m)^(\w+)\s*\(\s*\)\s*\{", content):
+        depth, index = 1, match.end()
+        while index < len(content) and depth:
+            depth += {"{": 1, "}": -1}.get(content[index], 0)
+            index += 1
+        bodies.append((match.group(1), content[match.end():index]))
+    return bodies
+
+
+def classify_patch(originals, proposed, evidence=None):
+    """Deterministic diff classifier. Returns rejection reasons ([] = allow).
+
+    originals/proposed map filename -> text; proposed holds only changed
+    files. Bounded safe repairs (depends, pkgdesc, options, package() file
+    placement, desktop/service text) pass; anything that changes root
+    scriptlets, package relations, sources beyond the verified evidence,
+    network behaviour, or setuid modes is rejected. No human review: the
+    caller keeps the deterministic recipe instead.
+    """
+    evidence = evidence or {}
+    reasons = []
+    asset_url = evidence.get("asset_url") if isinstance(evidence.get("asset_url"), str) else ""
+    checksum = evidence.get("asset_sha256") if isinstance(evidence.get("asset_sha256"), str) else ""
+
+    for name, content in sorted(proposed.items()):
+        original = originals.get(name, "")
+        if content == original:
+            continue
+        if name.endswith(".install"):
+            reasons.append(f"{name}: AI patches may not introduce or change .install scriptlets")
+        for line in _introduced_lines(original, content):
+            if PIPE_SHELL_RE.search(line):
+                reasons.append(f"{name}: introduced pipe-to-shell/eval: {line.strip()[:80]}")
+            if SETUID_RE.search(line):
+                reasons.append(f"{name}: introduced setuid/setgid/world-writable chmod: {line.strip()[:80]}")
+
+    for name in ("PKGBUILD", ".SRCINFO"):
+        if name not in proposed:
+            continue
+        original, content = originals.get(name, ""), proposed[name]
+        srcinfo = name == ".SRCINFO"
+        for field in FORBIDDEN_FIELDS + IDENTITY_FIELDS:
+            if _field_values(field, original, srcinfo) != _field_values(field, content, srcinfo):
+                reasons.append(f"{name}: AI patches may not introduce or change {field}=")
+        # Extra sources: any added source token / URL must be the verified
+        # evidence asset; with no evidence, no new source at all.
+        added_sources = (_field_values("source", content, srcinfo)
+                         - _field_values("source", original, srcinfo))
+        for token in sorted(added_sources):
+            if not asset_url or asset_url not in token:
+                reasons.append(f"{name}: extra source beyond verified evidence: {token[:80]}")
+        added_urls = set(URL_RE.findall(content)) - set(URL_RE.findall(original))
+        for url in sorted(added_urls):
+            if url != asset_url:
+                reasons.append(f"{name}: extra source URL beyond verified evidence: {url[:80]}")
+        for field in CHECKSUM_FIELDS:
+            added = _field_values(field, content, srcinfo) - _field_values(field, original, srcinfo)
+            for token in sorted(added):
+                if token != checksum:
+                    reasons.append(f"{name}: unverified {field} entry introduced: {token[:80]}")
+        if not srcinfo:
+            if SCRIPTLET_FN_RE.search(content) and not SCRIPTLET_FN_RE.search(original):
+                reasons.append(f"{name}: AI patches may not introduce install scriptlet functions")
+            old_lines = {line.strip() for line in original.splitlines()}
+            for function, body in _function_bodies(content):
+                if not (function in {"build", "package", "prepare", "check"}
+                        or function.startswith("package_")):
+                    continue
+                for line in body.splitlines():
+                    stripped = line.strip()
+                    if stripped and stripped not in old_lines and FETCH_RE.search(stripped):
+                        reasons.append(
+                            f"{name}: network fetch introduced in {function}(): {stripped[:80]}")
+    return sorted(set(reasons))
 
 
 def allowed(name):
@@ -86,6 +225,20 @@ def main():
         seen.add(path.name)
         pending.append((target, data))
 
+    originals = {}
+    for target, _data in pending:
+        originals[target.name] = target.read_text(encoding="utf-8", errors="replace")
+    for name in ("PKGBUILD", ".SRCINFO"):
+        originals.setdefault(name, (folder / name).read_text(encoding="utf-8", errors="replace"))
+    evidence = None
+    if evidence_path:
+        evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    proposed = {target.name: data.decode("utf-8", errors="replace") for target, data in pending}
+    rejections = classify_patch(originals, proposed, evidence)
+    if rejections:
+        raise SystemExit("deterministic diff classifier rejected the AI patch: "
+                         + "; ".join(rejections))
+
     staged = {name: (folder / name).read_bytes() for name in ("PKGBUILD", ".SRCINFO", "package.toml")}
     staged.update({target.name: data for target, data in pending})
     try:
@@ -97,12 +250,17 @@ def main():
     try:
         package_metadata.enforce_naming(metadata.get("build_method"), pkgbase)
     except (ValueError, TypeError) as error:
-        raise SystemExit(f"package naming does not match its build method: {error}") from error
+        raise SystemExit(f"package naming does not match its build method: {error}. {NAMING_RULE}") from error
+    # enforce_naming only requires -bin for upstream_binary; the canonical
+    # rule is both directions, so the AI gate also rejects a source build
+    # carrying -bin. (package_metadata itself is outside this gate.)
+    if metadata.get("build_method") == "source_build" and pkgbase.endswith("-bin"):
+        raise SystemExit(f"package naming does not match its build method: {pkgbase} is a "
+                         f"source build. {NAMING_RULE}")
     srcinfo = staged[".SRCINFO"].decode("utf-8")
     if not any(line.partition("=")[0].strip() == "pkgbase" and line.partition("=")[2].strip() == pkgbase for line in srcinfo.splitlines()):
         raise SystemExit(".SRCINFO pkgbase does not match the requested package")
     if evidence_path:
-        evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
         pkgbuild = staged["PKGBUILD"].decode("utf-8")
         checksum = evidence.get("asset_sha256")
         asset_url = evidence.get("asset_url")
