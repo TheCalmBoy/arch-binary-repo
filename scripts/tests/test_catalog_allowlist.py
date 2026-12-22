@@ -99,9 +99,12 @@ class ParserTests(unittest.TestCase):
     def test_real_catalog_loads_including_nyams(self):
         catalog = allowlist.load_catalog(ROOT)
         self.assertIn("nyams-bin", catalog["packages"])
-        self.assertEqual(
+        # Do not hardcode the version: autonomous upstream bumps would
+        # break this test on every release. Assert a well-formed
+        # [epoch:]pkgver-pkgrel instead.
+        self.assertRegex(
             catalog["packages"]["nyams-bin"]["pkgnames"]["nyams-bin"]["version"],
-            "0.1.0-1")
+            r"^(?:[0-9]+:)?[0-9][^-]*-[0-9]+$")
 
 
 class PlanTests(unittest.TestCase):
