@@ -1,22 +1,29 @@
 pkgbase = omniroute-rust-gui
-	pkgdesc = OmniRoute desktop shell (Tauri window, tray, gateway supervisor) (test build)
+	pkgdesc = OmniRoute desktop shell (Tauri window, tray, gateway supervisor)
 	pkgver = 1.2.3
-	pkgrel = 26
+	pkgrel = 27
 	url = https://github.com/TheCalmBoy/omniroute-rust
+	install = omniroute-rust-gui.install
 	arch = x86_64
 	license = MIT
 	makedepends = rust
 	makedepends = cargo
 	makedepends = git
 	depends = webkit2gtk-4.1
+	depends = javascriptcoregtk-4.1
 	depends = gtk3
+	depends = glib2
+	depends = cairo
+	depends = gdk-pixbuf2
 	depends = libayatana-appindicator
 	depends = dbus
 	depends = libsoup3
+	depends = gcc-libs
+	depends = glibc
 	depends = hicolor-icon-theme
-	depends = omniroute-rust>=1.2.3-26
+	depends = omniroute-rust>=1.2.3
 	options = !lto
-	source = omniroute-rust::git+https://github.com/TheCalmBoy/omniroute-rust.git#commit=e3a28d93ca75a697361163180e9ffb14ba2aebaa
+	source = omniroute-rust::git+https://github.com/TheCalmBoy/omniroute-rust.git#commit=5e6ee4b7ad13f66f9f2b93df12716a8565e4dcfe
 	sha256sums = SKIP
 
 pkgname = omniroute-rust-gui

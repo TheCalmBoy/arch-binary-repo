@@ -1,28 +1,44 @@
 # Maintainer: TheCalmBoy <89049917+TheCalmBoy@users.noreply.github.com>
 pkgname=omniroute-rust-gui
 pkgver=1.2.3
-pkgrel=26
-pkgdesc='OmniRoute desktop shell (Tauri window, tray, gateway supervisor) (test build)'
+pkgrel=27
+pkgdesc='OmniRoute desktop shell (Tauri window, tray, gateway supervisor)'
 arch=('x86_64')
 url='https://github.com/TheCalmBoy/omniroute-rust'
 license=('MIT')
-depends=('webkit2gtk-4.1' 'gtk3' 'libayatana-appindicator' 'dbus' 'libsoup3'
-         'hicolor-icon-theme' "omniroute-rust>=${pkgver}-${pkgrel}")
+# Direct ELF dependencies listed explicitly, not just the umbrella
+# packages that happen to pull them in today. Gateway: floor on this
+# repo's omniroute-rust (the in-repo recipe floors on
+# omniroute-rust-bin; a versioned virtual dep either channel
+# satisfies lands later, once both channels provide it), so a
+# gateway downgrade within the same pkgver is not blocked by an
+# exact-pkgrel pin.
+depends=('webkit2gtk-4.1' 'javascriptcoregtk-4.1' 'gtk3' 'glib2' 'cairo'
+         'gdk-pixbuf2' 'libayatana-appindicator' 'dbus' 'libsoup3'
+         'gcc-libs' 'glibc' 'hicolor-icon-theme' "omniroute-rust>=$pkgver")
 makedepends=('rust' 'cargo' 'git')
+install=omniroute-rust-gui.install
 options=('!lto')
-_commit=e3a28d93ca75a697361163180e9ffb14ba2aebaa
+_commit=5e6ee4b7ad13f66f9f2b93df12716a8565e4dcfe
 source=("omniroute-rust::git+https://github.com/TheCalmBoy/omniroute-rust.git#commit=${_commit}")
 sha256sums=('SKIP')
 
 build() {
   cd "$srcdir/omniroute-rust/src-tauri"
-  cargo build --release
+  # --locked with the committed src-tauri/Cargo.lock: no silent
+  # fallback to floating dependency resolution.
+  cargo build --release --locked
 }
 
 package() {
   cd "$srcdir/omniroute-rust"
-  install -Dm755 src-tauri/target/release/omniroute-gui "$pkgdir/usr/bin/omniroute-gui"
-  install -Dm644 src-tauri/omniroute-gui.desktop "$pkgdir/usr/share/applications/omniroute-gui.desktop"
-  install -Dm644 src-tauri/icons/icon.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/omniroute-gui.png"
+  install -Dm755 src-tauri/target/release/omniroute-gui \
+    "$pkgdir/usr/bin/omniroute-gui"
+  install -Dm644 src-tauri/omniroute-gui.desktop \
+    "$pkgdir/usr/share/applications/omniroute-gui.desktop"
+  install -Dm644 src-tauri/icons/icon.png \
+    "$pkgdir/usr/share/icons/hicolor/512x512/apps/omniroute-gui.png"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 THIRD-PARTY-NOTICES.md \
+    "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-NOTICES.md"
 }
