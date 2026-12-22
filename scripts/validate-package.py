@@ -1,9 +1,12 @@
 """Validate built package metadata and reject unsafe archive member names.
 
 Hard checks stop the build: package identity, archive member safety, symlink
-escapes, ELF architecture, zstd integrity and `pacman -Qip`.  Advisory checks
-only print `::warning::` lines: package metadata hygiene, missing shared
-libraries, desktop entries, license files and namcap findings.
+escapes, ELF architecture, zstd integrity, `pacman -Qip`, and declared
+dependency resolution against the configured repositories (a dependency
+pacman cannot resolve makes the package uninstallable, however cleanly it
+built).  Advisory checks only print `::warning::` lines: package metadata
+hygiene, missing shared libraries, desktop entries, license files and
+namcap findings.
 """
 
 import os
@@ -57,21 +60,67 @@ def dependency_name(value):
     return re.split(r"[<>=]", value, maxsplit=1)[0].strip()
 
 
-def verify_dependencies(dependencies):
-    """Fail on a skipped installable dependency; tolerate dependencies absent from configured repositories."""
+# Declared dependencies that legitimately live outside the configured
+# Arch repositories (AUR or a sibling channel).  Every entry needs a
+# reason; anything not listed here and not shipped by this repository
+# must resolve in the configured repositories or the build fails.
+# 2026-12-22: javascriptcoregtk-4.1 shipped in omniroute-rust-gui
+# 1.2.3-27/-28 because this check only warned on unavailable names.
+EXTERNAL_DEPENDENCIES = {
+    "aria2-next-bin",  # pacz-bin; AUR package, operator installs it
+    "python-playwright",  # python-playwright-captcha; AUR package
+}
+
+
+def own_package_names():
+    """Package names this repository itself ships, from packages/*/.SRCINFO."""
+    names = set()
+    packages_dir = Path(__file__).resolve().parent.parent / "packages"
+    for srcinfo in packages_dir.glob("*/.SRCINFO"):
+        for line in srcinfo.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip() == "pkgname" and value.strip():
+                names.add(value.strip())
+    return names
+
+
+def pacman_resolves(dependency):
+    """True when pacman can resolve the dependency (name, provides, version)."""
+    result = subprocess.run(
+        ["pacman", "-S", "--print", "--noconfirm", dependency],
+        text=True, capture_output=True)
+    return result.returncode == 0
+
+
+def verify_dependencies(dependencies, own_packages=None):
+    """Hard gate: every declared dependency must resolve or be a named exception.
+
+    Runs in the clean build container against current Arch repositories,
+    so this is the clean-install resolution check: a package whose
+    depends pacman cannot resolve never reaches publish.
+    """
     result = subprocess.run(["pacman", "-T", *dependencies], text=True, capture_output=True)
     if result.returncode == 0:
         return
     unsatisfied = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     if not unsatisfied:
         raise SystemExit(f"could not evaluate declared dependencies: {result.stderr.strip()[:300]}")
+    if own_packages is None:
+        own_packages = own_package_names()
     unavailable = []
+    missing = []
     for dependency in unsatisfied:
-        available = subprocess.run(["pacman", "-Ssq", f"^{re.escape(dependency_name(dependency))}$"], text=True, capture_output=True)
-        if available.returncode != 0 or not available.stdout.strip():
+        name = dependency_name(dependency)
+        if name in own_packages or name in EXTERNAL_DEPENDENCIES:
+            print(f"::warning::declared dependency is provided outside the configured repositories: {dependency}")
+        elif pacman_resolves(dependency):
+            missing.append(dependency)
+        else:
             unavailable.append(dependency)
-            print(f"::warning::declared dependency is not available in the configured repositories: {dependency}")
-    missing = [item for item in unsatisfied if item not in unavailable]
+    if unavailable:
+        raise SystemExit(
+            "declared dependencies cannot be resolved in the configured "
+            "repositories (package would be uninstallable): " + ", ".join(unavailable))
     if missing:
         raise SystemExit("declared dependencies are available but were not installed: " + ", ".join(missing))
 
