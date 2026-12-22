@@ -1,19 +1,21 @@
 # Maintainer: TheCalmBoy <89049917+TheCalmBoy@users.noreply.github.com>
 pkgname=omniroute-rust-gui
 pkgver=1.2.3
-pkgrel=28
+pkgrel=29
 pkgdesc='OmniRoute desktop shell (Tauri window, tray, gateway supervisor)'
 arch=('x86_64')
 url='https://github.com/TheCalmBoy/omniroute-rust'
 license=('MIT')
 # Direct ELF dependencies listed explicitly, not just the umbrella
-# packages that happen to pull them in today. Gateway: floor on this
+# packages that happen to pull them in today. Note: Arch has no
+# javascriptcoregtk-4.1 package; webkit2gtk-4.1 itself provides
+# libjavascriptcoregtk-4.1.so, so it is not listed separately. Gateway: floor on this
 # repo's omniroute-rust (the in-repo recipe floors on
 # omniroute-rust-bin; a versioned virtual dep either channel
 # satisfies lands later, once both channels provide it), so a
 # gateway downgrade within the same pkgver is not blocked by an
 # exact-pkgrel pin.
-depends=('webkit2gtk-4.1' 'javascriptcoregtk-4.1' 'gtk3' 'glib2' 'cairo'
+depends=('webkit2gtk-4.1' 'gtk3' 'glib2' 'cairo'
          'gdk-pixbuf2' 'libayatana-appindicator' 'dbus' 'libsoup3'
          'gcc-libs' 'glibc' 'hicolor-icon-theme' "omniroute-rust>=$pkgver")
 makedepends=('rust' 'cargo' 'git')
