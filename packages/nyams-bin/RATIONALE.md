@@ -9,9 +9,6 @@ this recipe repacks the upstream package exactly like pacz-bin.
 `-bin` per repo naming: contents compiled/packaged upstream, even though
 the payload is architecture-independent Python.
 
-Blocker before merge: nyams is currently a private repository, so this
-repo's builder cannot download the release asset yet. Merge once either
-nyams is public, or a read token for it is wired into the build. Note
-publishing the package also publishes the Python source inside it.
-sha256sums is SKIP until the first release build lands; pin it from the
-release SHA256SUMS at merge time.
+
+nyams is public and the v0.1.0 release asset is downloadable;
+sha256sums is pinned from the release SHA256SUMS.
