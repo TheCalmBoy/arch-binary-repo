@@ -197,12 +197,17 @@ class PlanTests(unittest.TestCase):
         plan = self.plan(
             incoming=[record("foo-bin", "foo-bin", "2.0-1", sha="c" * 64)],
             previous=previous)
-        self.assertIn("same_version_different_content", self.codes(plan))
+        # Same-version rebuild is dropped with a warning, never clobbered
+        # and never blocks unrelated publishes.
+        self.assertEqual(plan["errors"], [])
+        self.assertIn("same_version_different_content",
+                      {w["code"] for w in plan["warnings"]})
+        self.assertEqual(plan["incoming"], [])
         identical = self.plan(
             incoming=[record("foo-bin", "foo-bin", "2.0-1", sha="b" * 64)],
             previous=previous)
         self.assertEqual(identical["errors"], [])
-        self.assertEqual(identical["decision"], "publish")
+        self.assertEqual(identical["incoming"], [])
 
     def test_upgrade_allowed(self):
         previous = [record("foo-bin", "foo-bin", "1.9-9", sha="b" * 64,
@@ -485,12 +490,12 @@ class PublishIntegrationTests(unittest.TestCase):
         self.assertNotIn("repo-add", self.stub_calls())
         self.assertNotIn("repo-remove", self.stub_calls())
 
-    def test_same_version_different_content_rejected(self):
+    def test_same_version_different_content_kept_not_clobbered(self):
         self.previous("foo-bin", "2.0-1", marker=b"published")
         self.incoming("foo-bin", "2.0-1", marker=b"rewritten")
         self.write_status(("foo-bin", "foo-bin", "2.0-1"))
         result = self.run_publish()
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("same_version_different_content",
                       result.stdout + result.stderr)
         self.assertIn("bump pkgrel", result.stdout + result.stderr)

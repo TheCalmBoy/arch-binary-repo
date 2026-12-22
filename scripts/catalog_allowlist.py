@@ -421,19 +421,27 @@ def plan_publish(catalog, incoming, previous, status_entries=None, gather_errors
                        "and .SRCINFO; versions in this repository only go up",
                        pkgname=name, artifact_version=record["version"],
                        published_version=restored["version"])
-            elif order == 0 and record["sha256"] != restored["sha256"]:
-                _error(errors, "same_version_different_content",
-                       f"{name} {record['version']} was already published "
-                       "with different content "
-                       f"(published sha256 {restored['sha256']}, "
-                       f"incoming sha256 {record['sha256']}); installed "
-                       "users would never see this as an upgrade",
-                       "bump pkgrel in the recipe and regenerate .SRCINFO, "
-                       "then rebuild; same-version content changes are "
-                       "never clobbered in place",
-                       pkgname=name, version=record["version"],
-                       published_sha256=restored["sha256"],
-                       incoming_sha256=record["sha256"])
+            elif order == 0:
+                # Same version already published: never clobber it in
+                # place, but do not reject the whole publish either --
+                # non-reproducible rebuilds of unchanged recipes would
+                # otherwise block every unrelated package forever. Drop
+                # the incoming copy, keep the signed published file, and
+                # warn loudly if the content actually changed.
+                record["_drop_same_version"] = True
+                if record["sha256"] != restored["sha256"]:
+                    warnings.append({
+                        "code": "same_version_different_content",
+                        "message": f"{name} {record['version']} was already "
+                                   "published with different content "
+                                   f"(published sha256 {restored['sha256']}, "
+                                   f"incoming sha256 {record['sha256']}); "
+                                   "keeping the published file -- bump "
+                                   "pkgrel in the recipe and regenerate "
+                                   ".SRCINFO to ship changed content",
+                        "pkgname": name, "version": record["version"],
+                        "published_sha256": restored["sha256"],
+                        "incoming_sha256": record["sha256"]})
         else:
             status = status_by_name.get(name)
             if status is not None and status.get("version") and \
@@ -447,6 +455,8 @@ def plan_publish(catalog, incoming, previous, status_entries=None, gather_errors
                        "the signed database",
                        pkgname=name, artifact_version=record["version"],
                        status_version=status["version"])
+
+    incoming = [r for r in incoming if not r.pop("_drop_same_version", False)]
 
     # --- deletion propagation ---------------------------------------------
     remove_names = []
