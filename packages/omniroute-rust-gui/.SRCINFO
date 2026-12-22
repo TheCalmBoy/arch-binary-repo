@@ -1,7 +1,7 @@
 pkgbase = omniroute-rust-gui
 	pkgdesc = OmniRoute desktop shell (Tauri window, tray, gateway supervisor)
 	pkgver = 1.2.3
-	pkgrel = 27
+	pkgrel = 28
 	url = https://github.com/TheCalmBoy/omniroute-rust
 	install = omniroute-rust-gui.install
 	arch = x86_64
@@ -23,7 +23,7 @@ pkgbase = omniroute-rust-gui
 	depends = hicolor-icon-theme
 	depends = omniroute-rust>=1.2.3
 	options = !lto
-	source = omniroute-rust::git+https://github.com/TheCalmBoy/omniroute-rust.git#commit=5e6ee4b7ad13f66f9f2b93df12716a8565e4dcfe
+	source = omniroute-rust::git+https://github.com/TheCalmBoy/omniroute-rust.git#commit=9646af693941f1ae0258dcef657f11a87d287318
 	sha256sums = SKIP
 
 pkgname = omniroute-rust-gui
