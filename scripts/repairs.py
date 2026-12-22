@@ -59,8 +59,10 @@ def load(folder):
 
 def record(folder, kind, value, reason=""):
     """Add a repair to the record, idempotently. Returns True when it was new."""
-    if kind not in KINDS or not VALUE.fullmatch(value):
+    if kind not in KINDS or not isinstance(value, str) or not VALUE.fullmatch(value):
         raise RepairError(f"cannot record repair {kind}:{value}")
+    if not isinstance(reason, str) or len(reason) > 300:
+        raise RepairError("repair reason must be a string under 300 characters")
     entries = load(folder)
     if any(entry["kind"] == kind and entry["value"] == value for entry in entries):
         return False
@@ -77,7 +79,16 @@ def record(folder, kind, value, reason=""):
 
 
 def _toml_string(value):
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    # Escape control characters too: a raw newline in a reason would write
+    # invalid TOML and then hard-fail every future load() of this record.
+    escaped = (
+        value.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    )
+    escaped = "".join(char if ord(char) >= 0x20 else f"\\u{ord(char):04X}" for char in escaped)
     return f'"{escaped}"'
 
 

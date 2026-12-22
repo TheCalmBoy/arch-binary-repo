@@ -96,41 +96,42 @@ async function prepare() {
     const isExpectedToken = /^CF_API_TOKEN_\d+$/.test(binding.name);
     const isPublicCap = binding.name === "MAX_COMPLETION_TOKENS" || /^DAILY_NEURON_CAP(?:_\d+)?$/.test(binding.name);
     if (/TOKEN|AUTH|SECRET|PASSWORD|_KEY$/i.test(binding.name) && !isExpectedToken && !isPublicCap) {
-      throw new Error(`A sensitive-looking variable (${binding.name}) needs manual review; nothing was deployed.`);
+      throw new Error(`A sensitive-looking variable (${binding.name}) is not in the deterministic allowlist; nothing was deployed.`);
     }
+    if (isExpectedToken) continue; // tokens restore as Worker secrets, never plain vars
     vars.set(binding.name, tomlString(binding.text));
-    if (!isExpectedToken) process.stdout.write(`::add-mask::${binding.text}\n`);
+    process.stdout.write(`::add-mask::${binding.text}\n`);
   }
   for (const [index, id] of source.ids) vars.set(`CF_ACCOUNT_ID_${index}`, tomlString(id));
-  for (const [index, token] of source.tokens) {
-    vars.set(`CF_API_TOKEN_${index}`, tomlString(token));
-    process.stdout.write(`::add-mask::${token}\n`);
-  }
+  for (const token of source.tokens.values()) process.stdout.write(`::add-mask::${token}\n`);
 
   const recoveredVars = [...vars.entries()].sort(([a], [b]) => a.localeCompare(b))
     .map(([name, value]) => `${name} = ${value}`).join("\n");
   const recoveryConfig = `${original.slice(0, varsStart).replace("keep_vars = true", "keep_vars = false")}[vars]\n${recoveredVars}${original.slice(varsEnd)}\n`;
   await writeFile(CONFIG_PATH, recoveryConfig, { mode: 0o600 });
   await chmod(CONFIG_PATH, 0o600);
-  await writeFile(RECOVERY_STATE, JSON.stringify({ versionId: source.versionId, accountCount: source.ids.size }), { mode: 0o600 });
+  await writeFile(RECOVERY_STATE, JSON.stringify({ versionId: source.versionId, accountCount: source.ids.size, tokens: Object.fromEntries([...source.tokens].map(([i, v]) => [`CF_API_TOKEN_${i}`, v])) }), { mode: 0o600 });
   await chmod(RECOVERY_STATE, 0o600);
   console.log(`Prepared ${source.ids.size} account bindings from prior Worker version ${source.versionId}. Token values are masked in this job.`);
 }
 
 async function removePreviousBindings() {
   requireCloudflareAuth();
-  const current = await cf(`/accounts/${ACCOUNT_ID}/workers/scripts/${WORKER}/secrets`);
-  const existing = new Set((current || []).map((binding) => binding.name));
-  const names = [...existing].filter((name) => name === "CF_ACCOUNT_IDS" || /^CF_API_TOKEN_\d+$/.test(name));
-  for (const name of names) {
-    await cf(`/accounts/${ACCOUNT_ID}/workers/scripts/${WORKER}/secrets/${encodeURIComponent(name)}`, { method: "DELETE" });
-  }
-  const remaining = await cf(`/accounts/${ACCOUNT_ID}/workers/scripts/${WORKER}/secrets`);
-  const leftovers = (remaining || []).map((binding) => binding.name)
-    .filter((name) => name === "CF_ACCOUNT_IDS" || /^CF_API_TOKEN_\d+$/.test(name));
-  if (leftovers.length) throw new Error("Legacy account secret bindings remain after cleanup.");
   const state = JSON.parse(await readFile(RECOVERY_STATE, "utf8"));
-  console.log(`Removed ${names.length} legacy secret bindings after restoring ${state.accountCount} account variables.`);
+  // Restore tokens as Worker secrets (encrypted), never plain-text vars.
+  for (const [name, text] of Object.entries(state.tokens || {})) {
+    await cf(`/accounts/${ACCOUNT_ID}/workers/scripts/${WORKER}/secrets`, {
+      method: "PUT", body: JSON.stringify({ name, text, type: "secret_text" }),
+    });
+  }
+  const current = await cf(`/accounts/${ACCOUNT_ID}/workers/scripts/${WORKER}/secrets`);
+  const names = new Set((current || []).map((binding) => binding.name));
+  if (names.has("CF_ACCOUNT_IDS")) {
+    await cf(`/accounts/${ACCOUNT_ID}/workers/scripts/${WORKER}/secrets/CF_ACCOUNT_IDS`, { method: "DELETE" });
+  }
+  const missing = Object.keys(state.tokens || {}).filter((name) => !names.has(name));
+  if (missing.length) throw new Error("Token secret bindings missing after restore.");
+  console.log(`Restored ${Object.keys(state.tokens || {}).length} token bindings as Worker secrets.`);
 }
 
 async function verifyStatus() {

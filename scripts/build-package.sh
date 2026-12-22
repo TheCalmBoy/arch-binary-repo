@@ -74,8 +74,54 @@ attempt_build() {
   return 1
 }
 
+# A build that only succeeds after an ephemeral deviation — a deterministic
+# repair applied to the throwaway copy, or check() disabled because the
+# recipe omits a test dependency — must not publish under the unrepaired
+# recipe's hash: status.json would claim the broken recipe built fine and
+# the repair would never land. Such a build is verified, the repaired
+# recipe is left in the output directory as evidence, and the job then
+# fails closed so the repair gets committed (the upstream/AUR automation
+# opens that PR itself) instead of recorded as published. A caller that
+# commits the repaired recipe itself may set ALLOW_EPHEMERAL_REPAIR=1.
+deviation=""
 if ! attempt_build "${makepkg_flags[@]}" 2>&1 | tee -a "$build_log"; then
-  if [[ "${SKIP_CHECK:-0}" != "1" ]] \
+  repair_root="$work/.repair-root"
+  mkdir -p "$repair_root/packages/$pkgbase" "$repair_root/scripts"
+  cp -a "$source_dir/." "$repair_root/packages/$pkgbase/"
+  # Every module repair-build-failure.py imports, directly or transitively:
+  # rationale, repairs, and recipe_edits (repairs imports it too). Copying
+  # only some of them made this path die on ImportError.
+  repair_helpers=(repair-build-failure.py rationale.py repairs.py recipe_edits.py)
+  repair_available=1
+  for helper in "${repair_helpers[@]}"; do
+    if [[ -f "$GITHUB_WORKSPACE/scripts/$helper" ]]; then
+      cp "$GITHUB_WORKSPACE/scripts/$helper" "$repair_root/scripts/"
+    else
+      echo "::warning::deterministic repair unavailable: scripts/$helper is not in this workspace" >&2
+      repair_available=0
+    fi
+  done
+  if ((repair_available)) \
+      && python "$repair_root/scripts/repair-build-failure.py" "$pkgbase" "$build_log" > "$work/repair.json" 2>&1; then
+    echo "::warning::known build failure repaired deterministically, rebuilding: $(cat "$work/repair.json")"
+    for recipe_file in PKGBUILD .SRCINFO repairs.toml RATIONALE.md; do
+      if [[ -f "$repair_root/packages/$pkgbase/$recipe_file" ]]; then
+        cp "$repair_root/packages/$pkgbase/$recipe_file" "$work/$recipe_file"
+        # Also leave the repair in the workspace recipe, so a caller that
+        # commits workspace changes lands it instead of discarding it.
+        cp "$repair_root/packages/$pkgbase/$recipe_file" "$source_dir/$recipe_file" || true
+      fi
+    done
+    mkdir -p "$output_dir/repaired-recipe"
+    cp -a "$repair_root/packages/$pkgbase/." "$output_dir/repaired-recipe/"
+    cp "$work/repair.json" "$output_dir/repair-applied.json"
+    deviation="deterministic repair applied to the recipe copy: $(cat "$work/repair.json")"
+    chown -R builder:builder "$work"
+    if ! attempt_build --cleanbuild --nodeps --noconfirm 2>&1 | tee -a "$build_log"; then
+      echo "::error::the build failed again after the repair" >&2
+      exit 1
+    fi
+  elif [[ "${SKIP_CHECK:-0}" != "1" ]] \
       && grep -q 'A failure occurred in check()' "$build_log" \
       && grep -q 'ModuleNotFoundError' "$build_log"; then
     echo "::warning::check() imports a test dependency the recipe does not declare; rebuilding without it"
@@ -83,26 +129,12 @@ if ! attempt_build "${makepkg_flags[@]}" 2>&1 | tee -a "$build_log"; then
       echo "::error::the build failed again with check() disabled" >&2
       exit 1
     fi
+    printf '{"repaired": false, "deviation": "nocheck", "reason": "check() imports an undeclared test dependency"}\n' \
+      > "$output_dir/repair-applied.json"
+    deviation="built with check() disabled because the recipe omits a test dependency"
   else
-    repair_root="$work/.repair-root"
-    mkdir -p "$repair_root/packages/$pkgbase" "$repair_root/scripts"
-    cp -a "$source_dir/." "$repair_root/packages/$pkgbase/"
-    for helper in repair-build-failure.py rationale.py; do
-      [[ -f "$GITHUB_WORKSPACE/scripts/$helper" ]] && cp "$GITHUB_WORKSPACE/scripts/$helper" "$repair_root/scripts/"
-    done
-    if [[ -f "$repair_root/scripts/repair-build-failure.py" ]] \
-        && python "$repair_root/scripts/repair-build-failure.py" "$pkgbase" "$build_log" > "$work/repair.json" 2>&1; then
-      echo "::warning::known build failure repaired, rebuilding: $(cat "$work/repair.json")"
-      cp "$repair_root/packages/$pkgbase/PKGBUILD" "$work/PKGBUILD"
-      cp "$repair_root/packages/$pkgbase/.SRCINFO" "$work/.SRCINFO"
-      chown -R builder:builder "$work"
-      if ! attempt_build --cleanbuild --nodeps --noconfirm 2>&1 | tee -a "$build_log"; then
-        echo "::error::the build failed again after the repair" >&2
-        exit 1
-      fi
-    else
-      exit 1
-    fi
+    [[ -f "$work/repair.json" ]] && cat "$work/repair.json" >&2
+    exit 1
   fi
 fi
 mapfile -t packages < <(find "$work" -maxdepth 1 -type f -name "$pkgbase-*.pkg.tar.zst" \
@@ -110,3 +142,7 @@ mapfile -t packages < <(find "$work" -maxdepth 1 -type f -name "$pkgbase-*.pkg.t
 ((${#packages[@]} > 0)) || { echo "makepkg produced no package" >&2; exit 1; }
 python "$GITHUB_WORKSPACE/scripts/validate-package.py" "$pkgbase" --check-dependencies "${packages[@]}"
 for package in "${packages[@]}"; do cp "$package" "$output_dir/"; done
+if [[ -n "$deviation" && "${ALLOW_EPHEMERAL_REPAIR:-0}" != "1" ]]; then
+  echo "::error::$pkgbase only built with an uncommitted deviation ($deviation). The repaired recipe is in artifacts/$pkgbase/repaired-recipe/ and repair-applied.json; commit it (automation opens that PR) and rebuild. Refusing to publish under the unrepaired recipe hash." >&2
+  exit 3
+fi

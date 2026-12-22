@@ -70,16 +70,24 @@ def main():
                         raise
                     shutil.rmtree(checkout, ignore_errors=True)
                     time.sleep(2**attempt)
-            if (checkout / "package.toml").exists():
-                raise SystemExit(f"AUR snapshot contains reserved metadata file package.toml: {pkgbase}")
-            incoming = files_below(checkout, {".git"})
+            # Our own metadata names are never taken from upstream: a snapshot
+            # shipping RATIONALE.md/repairs.toml/.snapshot.sha256 must not
+            # overwrite the recorded rationale, repairs, or lock.
+            incoming = {
+                name: content
+                for name, content in files_below(checkout, {".git"}).items()
+                if name not in OWNED_FILES
+            }
             fingerprint = snapshot_fingerprint(incoming)
             lock = read_lock(folder)
             if lock is not None and lock == fingerprint:
                 unignore(folder)
                 repairs.apply(folder)
                 continue
-            if lock is None and files_below(folder, set(OWNED_FILES)) == incoming:
+            # Local recipe already matches upstream (recorded repairs aside)
+            # but the lock is absent or from the old fingerprint scheme:
+            # adopt the new lock without a spurious recipe update.
+            if snapshot_fingerprint(files_below(folder, set())) == fingerprint:
                 write_lock(folder, fingerprint)
                 unignore(folder)
                 repairs.apply(folder)

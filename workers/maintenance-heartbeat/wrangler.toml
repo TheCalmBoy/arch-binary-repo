@@ -3,6 +3,8 @@ main = "worker.js"
 compatibility_date = "2026-12-13"
 workers_dev = true
 
+# Non-secret configuration only. GITHUB_DISPATCH_TOKEN is a Worker secret
+# (wrangler secret put GITHUB_DISPATCH_TOKEN), never a [vars] entry.
 [vars]
 GITHUB_OWNER = "TheCalmBoy"
 GITHUB_REPO = "arch-binary-repo"

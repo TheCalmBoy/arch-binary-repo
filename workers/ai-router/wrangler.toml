@@ -2,6 +2,11 @@ name = "arch-package-ai-router"
 main = "src/index.js"
 compatibility_date = "2026-12-13"
 workers_dev = true
+# keep_vars preserves the non-secret dashboard variables (CF_ACCOUNT_ID_<n>
+# and caps) across deploys. It is not for credentials: AI_ROUTER_AUTH and
+# every CF_API_TOKEN_<n> are Worker secrets (wrangler secret put), never
+# [vars] entries and never dashboard variables. Secret bindings survive
+# deploys on their own.
 keep_vars = true
 
 [[durable_objects.bindings]]
@@ -12,6 +17,8 @@ class_name = "RouterState"
 tag = "v1"
 new_sqlite_classes = ["RouterState"]
 
+# Non-secret configuration only. Tokens do not belong in this table:
+# plain-text vars are visible in the dashboard and in version history.
 [vars]
 DAILY_NEURON_CAP = "10000"
 MAX_COMPLETION_TOKENS = "6000"

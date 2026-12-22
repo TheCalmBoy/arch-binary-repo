@@ -173,7 +173,7 @@ class RepairTests(unittest.TestCase):
             self.assertFalse(result["repaired"])
             self.assertEqual((folder / "PKGBUILD").read_text(encoding="utf-8"), PKGBUILD)
 
-    def test_already_patched_recipe_reports_needs_human(self):
+    def test_already_patched_recipe_reports_llm_fallback(self):
         with tempfile.TemporaryDirectory() as temporary:
             self.write_package(temporary, pkgbuild=PKGBUILD.replace("arch=('x86_64')", "arch=('x86_64')\noptions=('!lto')"),
                                 srcinfo=SRCINFO.replace("\tarch = x86_64", "\tarch = x86_64\n\toptions = !lto"))
@@ -184,7 +184,24 @@ class RepairTests(unittest.TestCase):
             finally:
                 repair_module.ROOT = original
             self.assertFalse(result["repaired"])
-            self.assertIn("needs a human", result["reason"])
+            self.assertIn("LLM fallback required", result["reason"])
+
+    def test_both_known_failures_are_repaired_in_one_pass(self):
+        log = GO_LTO_FAILURE + "Backend 'setuptools.build_meta' is not available\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = self.write_package(temporary)
+            original = repair_module.ROOT
+            repair_module.ROOT = Path(temporary)
+            try:
+                result = repair_module.repair("graftcp", log)
+            finally:
+                repair_module.ROOT = original
+            self.assertTrue(result["repaired"], result)
+            self.assertEqual([entry["value"] for entry in result["repairs"]],
+                             ["!lto", "python-setuptools"])
+            pkgbuild = (folder / "PKGBUILD").read_text(encoding="utf-8")
+            self.assertIn("options=('!lto')", pkgbuild)
+            self.assertIn("python-setuptools", pkgbuild)
 
     def test_missing_recipe_is_reported(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -1,6 +1,6 @@
 # AI Routing and Package Intake Design
 
-Status: proposed for approval
+Status: historical — superseded; pipeline is autonomous, deterministic gates decide, LLM fallback only, no human review
 
 ## Intent
 

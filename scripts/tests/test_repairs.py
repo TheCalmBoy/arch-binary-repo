@@ -89,6 +89,31 @@ class FingerprintTests(unittest.TestCase):
         self.assertEqual(aur_snapshot.snapshot_fingerprint(base),
                          aur_snapshot.snapshot_fingerprint(repaired))
 
+    def test_a_pkgbuild_fix_without_pkgrel_bump_changes_the_fingerprint(self):
+        base = self.files()
+        fixed = dict(base, PKGBUILD=base["PKGBUILD"] + b"depends=('openssl')\n")
+        self.assertNotEqual(aur_snapshot.snapshot_fingerprint(base),
+                            aur_snapshot.snapshot_fingerprint(fixed))
+
+    def test_a_srcinfo_change_changes_the_fingerprint(self):
+        base = dict(self.files(), **{".SRCINFO": b"pkgbase = tool\n\tdepends = glibc\n"})
+        changed = dict(base, **{".SRCINFO": b"pkgbase = tool\n\tdepends = openssl\n"})
+        self.assertNotEqual(aur_snapshot.snapshot_fingerprint(base),
+                            aur_snapshot.snapshot_fingerprint(changed))
+
+    def test_our_own_files_are_not_fingerprinted(self):
+        base = self.files()
+        with_owned = dict(base, **{"RATIONALE.md": b"ours", "repairs.toml": b"ours",
+                                   "package.toml": b"ours", ".snapshot.sha256": b"ours"})
+        self.assertEqual(aur_snapshot.snapshot_fingerprint(base),
+                         aur_snapshot.snapshot_fingerprint(with_owned))
+
+    def test_a_reason_with_a_newline_round_trips(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            repairs.record(folder, "option", "!lto", 'one\ntwo "quoted"')
+            self.assertEqual(repairs.load(folder)[0]["reason"], 'one\ntwo "quoted"')
+
     def test_the_lock_round_trips(self):
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)

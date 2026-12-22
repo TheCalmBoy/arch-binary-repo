@@ -3,6 +3,11 @@ name: Check upstream GitHub releases
 on:
   workflow_dispatch:
   workflow_call:
+    secrets:
+      # Only secret this workflow may receive from a caller (daily
+      # maintenance passes exactly this; no inherited secrets).
+      AI_ROUTER_AUTH:
+        required: false
 
 concurrency:
   group: arch-binary-upstream-release-check
@@ -23,7 +28,7 @@ jobs:
       changed: ${{ steps.check.outputs.changed }}
       matrix: ${{ steps.check.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - id: check
@@ -39,7 +44,7 @@ jobs:
           matrix=$(printf '%s\n' "$packages" | python3 -c 'import json,sys; print(json.dumps({"include":[{"pkgbase":x.strip()} for x in sys.stdin if x.strip()]}))')
           echo 'changed=true' >> "$GITHUB_OUTPUT"
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: steps.check.outputs.changed == 'true'
         with:
           name: deterministic-upstream-patch
@@ -61,10 +66,10 @@ jobs:
       max-parallel: 4
       matrix: ${{ fromJSON(needs.update.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: deterministic-upstream-patch
       - name: Apply exact release update and build package
@@ -80,7 +85,7 @@ jobs:
           set -e
           if [ "$result" -eq 0 ]; then echo success > "build-logs/$PKGBASE.status"; else echo failure > "build-logs/$PKGBASE.status"; fi
           exit "$result"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: upstream-build-${{ matrix.pkgbase }}
@@ -101,13 +106,13 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.update.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: deterministic-upstream-patch
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: upstream-build-*
           path: build-logs
@@ -130,34 +135,90 @@ jobs:
           count=$(gh pr list --repo "$GITHUB_REPOSITORY" --state open \
             --head "automation/upstream-recipe-repair-$PKGBASE" --json number --jq 'length')
           if [ "$count" -gt 0 ]; then echo 'open=true' >> "$GITHUB_OUTPUT"; else echo 'open=false' >> "$GITHUB_OUTPUT"; fi
-      - name: Prepare bounded repair request
+      - name: Try the deterministic repair catalogue first
+        id: deterministic
         if: steps.need.outputs.required == 'true' && steps.existing.outputs.open != 'true'
+        env:
+          PKGBASE: ${{ matrix.pkgbase }}
+          LOG_PATH: build-logs/${{ matrix.pkgbase }}.log
+        run: |
+          git apply --check update.patch
+          git apply update.patch
+          # Deterministic first, LLM only as fallback: known failure
+          # signatures are repaired mechanically and never reach the model.
+          if python3 scripts/repair-build-failure.py "$PKGBASE" "$LOG_PATH" \
+              > "$RUNNER_TEMP/deterministic-repair.json" 2>&1; then
+            echo 'repaired=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'repaired=false' >> "$GITHUB_OUTPUT"
+          fi
+          cat "$RUNNER_TEMP/deterministic-repair.json"
+          git diff --check || true
+          python3 scripts/catalog.py > "$RUNNER_TEMP/catalog-validation.txt" 2>&1 || true
+      - name: Prepare bounded repair request with full evidence bundle
+        if: steps.need.outputs.required == 'true' && steps.existing.outputs.open != 'true' && steps.deterministic.outputs.repaired != 'true'
         env:
           PKGBASE: ${{ matrix.pkgbase }}
           RUN_ID: ${{ github.run_id }}
           EVIDENCE_PATH: ${{ runner.temp }}/release-evidence.json
           LOG_PATH: build-logs/${{ matrix.pkgbase }}.log
         run: |
-          git apply --check update.patch
-          git apply update.patch
           python3 - "$PKGBASE" "$RUN_ID" "$EVIDENCE_PATH" "$LOG_PATH" "$RUNNER_TEMP/router-request.json" <<'PY'
-          import json, pathlib, sys
+          import json, os, pathlib, subprocess, sys
           pkgbase, run_id, evidence_path, log_path, output_path = sys.argv[1:]
           source = json.loads(pathlib.Path('updates.json').read_text())[pkgbase]
           pathlib.Path(evidence_path).write_text(json.dumps(source))
           folder = pathlib.Path('packages') / pkgbase
-          files = [{'path': f'{folder.as_posix()}/{name}', 'content': (folder / name).read_text()} for name in ('PKGBUILD', '.SRCINFO', 'package.toml')]
+          # Everything needed to diagnose, within the router's caps
+          # (evidence <= 16000 chars, log <= 8000, files <= 48000 total):
+          # the release evidence and recipe diff from the deterministic
+          # updater, the full update patch, the deterministic repair
+          # attempt's verdict, catalog validation output, and catalog state.
+          def read(path, limit):
+              try:
+                  return pathlib.Path(path).read_text(errors='replace')[-limit:]
+              except OSError:
+                  return ''
+          def run(*args):
+              result = subprocess.run(args, capture_output=True, text=True)
+              return (result.stdout + result.stderr)[-3000:]
+          bundle = {
+              'release': {**source, 'release_notes': str(source.get('release_notes', ''))[:2000]},
+              'update_patch': read('update.patch', 5000),
+              'deterministic_repair_attempt': read(os.path.join(os.environ['RUNNER_TEMP'], 'deterministic-repair.json'), 2000),
+              'catalog_validation': read(os.path.join(os.environ['RUNNER_TEMP'], 'catalog-validation.txt'), 3000),
+              'catalog_state': {
+                  'changed_files': run('git', 'diff', '--name-only'),
+                  'package_files': sorted(item.name for item in folder.iterdir()),
+                  'git_status': run('git', 'status', '--porcelain'),
+              },
+          }
+          evidence = json.dumps(bundle)
+          while len(evidence) > 15500 and bundle['update_patch']:
+              bundle['update_patch'] = bundle['update_patch'][len(bundle['update_patch']) // 2:]
+              bundle['release']['release_notes'] = bundle['release']['release_notes'][:500]
+              evidence = json.dumps(bundle)
+          files, total = [], 0
+          for name in ('PKGBUILD', '.SRCINFO', 'package.toml', 'RATIONALE.md', 'repairs.toml'):
+              path = folder / name
+              if not path.is_file():
+                  continue
+              content = path.read_text(errors='replace')
+              if len(content) > 16000 or total + len(content) > 48000:
+                  continue
+              files.append({'path': f'{folder.as_posix()}/{name}', 'content': content})
+              total += len(content)
           payload = {
               'request_id': f'upstream-{run_id}-{pkgbase}', 'pkgbase': pkgbase,
               'reason': 'build_repair', 'session_key': f'upstream-{pkgbase}',
-              'files': files, 'upstream_evidence': json.dumps(source),
+              'files': files, 'upstream_evidence': evidence,
               'build_log_excerpt': pathlib.Path(log_path).read_text(errors='replace')[-8000:]
           }
           pathlib.Path(output_path).write_text(json.dumps(payload))
           PY
-      - name: Ask router for one recipe repair proposal
+      - name: Ask router for one recipe repair proposal (LLM fallback)
         id: repair
-        if: steps.need.outputs.required == 'true' && steps.existing.outputs.open != 'true'
+        if: steps.need.outputs.required == 'true' && steps.existing.outputs.open != 'true' && steps.deterministic.outputs.repaired != 'true'
         env:
           AI_ROUTER_AUTH: ${{ secrets.AI_ROUTER_AUTH }}
           AI_ROUTER_URL: ${{ vars.AI_ROUTER_URL }}
@@ -174,9 +235,9 @@ jobs:
           python3 scripts/validate-ai-patch.py "$PKGBASE" "$RESPONSE_PATH" "$EVIDENCE_PATH"
           git diff --check
           python3 scripts/catalog.py >/dev/null
-      - name: Open human review PR for recipe repair
-        if: steps.need.outputs.required == 'true' && steps.existing.outputs.open != 'true' && steps.repair.outcome == 'success'
-        uses: peter-evans/create-pull-request@v8
+      - name: Open recipe repair PR (auto-merges when its build passes)
+        if: steps.need.outputs.required == 'true' && steps.existing.outputs.open != 'true' && (steps.deterministic.outputs.repaired == 'true' || steps.repair.outcome == 'success')
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
         with:
           token: ${{ github.token }}
           branch: automation/upstream-recipe-repair-${{ matrix.pkgbase }}
@@ -184,9 +245,9 @@ jobs:
           title: 'Repair ${{ matrix.pkgbase }} for upstream release'
           commit-message: 'fix: adapt ${{ matrix.pkgbase }} to upstream release'
           body: |
-            The configured upstream asset and its SHA-256 manifest entry were verified. The deterministic version update failed its isolated Arch build, so this PR contains one bounded AI-proposed recipe repair.
+            The configured upstream asset and its SHA-256 manifest entry were verified. The deterministic version update failed its isolated Arch build, so this PR contains the repair: the deterministic repair catalogue first, and only if no known signature matched, one bounded LLM-proposed repair made from the full evidence bundle (release, diff, build log, catalog validation and state).
 
-            Review the PKGBUILD behavior and build log. The repair job did not execute the recipe and preserved the verified asset URL and checksum. This PR must pass the normal secretless pull-request build before merge.
+            The repair job did not execute the recipe and preserved the verified asset URL and checksum. This PR merges automatically when the normal secretless pull-request build passes and only packages/ changed.
 
   commit:
     needs: [update, build]
@@ -196,12 +257,12 @@ jobs:
       contents: write
       actions: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
           persist-credentials: true
           token: ${{ github.token }}
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: deterministic-upstream-patch
       - name: Commit verified deterministic update

@@ -29,21 +29,54 @@ def unignore(destination, *names):
 
 
 LOCK_NAME = ".snapshot.sha256"
-VERSION_FIELD = re.compile(r"(?m)^pkg(?:ver|rel)=([^\s#]+)")
 
-FINGERPRINT_SKIP = {"PKGBUILD", ".SRCINFO"}
+# The two edits the deterministic repair catalogue can make to a recipe
+# (repair-build-failure.py). They are normalised out of the fingerprint so a
+# locally repaired recipe does not look like an upstream change, while every
+# other PKGBUILD/.SRCINFO byte — depends, sources, provides, build fixes
+# pushed without a pkgrel bump — does change it.
+_REPAIR_TOKENS = {"options": "!lto", "makedepends": "python-setuptools"}
+
+
+def _canonical_recipe(name, content):
+    """Recipe bytes with only the recorded deterministic repairs removed."""
+    text = content.decode("utf-8", errors="replace")
+    lines = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if name == ".SRCINFO":
+            field, sep, value = stripped.partition("=")
+            if sep and _REPAIR_TOKENS.get(field.strip()) == value.strip():
+                continue
+        else:
+            match = re.fullmatch(r"(options|makedepends)=\(([^)]*)\)\s*(?:#.*)?", stripped)
+            if match:
+                field, body = match.groups()
+                tokens = [token.strip("'\"") for token in body.split()]
+                tokens = [token for token in tokens if token != _REPAIR_TOKENS[field]]
+                if not tokens:
+                    continue
+                line = f"{field}=({' '.join(repr(token) for token in tokens)})"
+        lines.append(line.rstrip())
+    return ("\n".join(lines) + "\n").encode("utf-8")
 
 
 def snapshot_fingerprint(files):
-    """Fingerprint what upstream ships, ignoring files we may have edited."""
+    """Fingerprint everything upstream ships, PKGBUILD included.
+
+    `files` maps snapshot-relative paths to bytes. This repository's own
+    top-level files are excluded (an AUR snapshot must never overwrite them,
+    so their upstream namesakes are not part of the recipe), and the two
+    deterministic repair edits are normalised out of PKGBUILD/.SRCINFO.
+    """
     digest = hashlib.sha256()
-    pkgbuild = files.get("PKGBUILD") or b""
-    for field in VERSION_FIELD.findall(pkgbuild.decode("utf-8", errors="replace")):
-        digest.update(field.encode("utf-8") + b"\0")
     for name in sorted(files):
-        if name in FINGERPRINT_SKIP:
+        if name in OWNED_FILES:
             continue
-        digest.update(name.encode("utf-8") + b"\0" + files[name] + b"\0")
+        content = files[name]
+        if name in ("PKGBUILD", ".SRCINFO"):
+            content = _canonical_recipe(name, content)
+        digest.update(name.encode("utf-8") + b"\0" + content + b"\0")
     return digest.hexdigest()
 
 

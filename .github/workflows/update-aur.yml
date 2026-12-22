@@ -3,6 +3,11 @@ name: Check AUR recipe updates
 on:
   workflow_dispatch:
   workflow_call:
+    secrets:
+      # Only secret this workflow may receive from a caller (daily
+      # maintenance passes exactly this; no inherited secrets).
+      AI_ROUTER_AUTH:
+        required: false
 
 concurrency:
   group: arch-binary-update-aur
@@ -16,7 +21,7 @@ jobs:
   update:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Refresh tracked AUR snapshots without executing recipes
@@ -40,8 +45,8 @@ jobs:
           import os, pathlib
           report_dir = pathlib.Path(os.environ['REPORT_DIR'])
           changed = pathlib.Path(os.environ['CHANGED_PACKAGES']).read_text().splitlines()
-          body = ["This PR refreshes tracked AUR snapshots. The update workflow did not source or execute any PKGBUILD.", "",
-                  "Review each PKGBUILD and support-file diff before merging. AI suggestions, if present, are proposals only; they do not approve the recipe or audit the packaged application's source code. The build workflow runs only after changes reach `main` and has no signing or repository-write credentials."]
+          body = ["This PR refreshes tracked AUR snapshots deterministically (the fingerprint covers the PKGBUILD, so recipe fixes without a pkgrel bump sync too). The update workflow did not source or execute any PKGBUILD.", "",
+                  "Recorded deterministic repairs were re-applied. The LLM review below is a fallback report only; it does not approve the recipe or audit the packaged application's source code. This PR merges automatically when the secretless pull-request build passes and only `packages/` changed; signing happens only on `main`."]
           for pkgbase in changed:
               report = report_dir / f"{pkgbase}.md"
               if report.is_file():
@@ -50,8 +55,8 @@ jobs:
               body += ["", "No tracked AUR recipe changes were found in this run."]
           pathlib.Path(os.environ['BODY_PATH']).write_text("\n".join(body) + "\n")
           PY
-      - name: Open or update recipe review PR
-        uses: peter-evans/create-pull-request@v8
+      - name: Open or update recipe update PR (auto-merges when its build passes)
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
         with:
           branch: automation/aur-recipe-updates
           delete-branch: true

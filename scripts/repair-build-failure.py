@@ -1,8 +1,10 @@
 """Repair known, deterministic build failures in an imported recipe.
 
-Every repair is narrow, logged and reviewable: it edits the recipe in the
-package directory so the pull request documents what changed and why. Nothing
-here guesses; an unknown failure signature returns repaired=false.
+Every repair is narrow and logged: it edits the recipe in the package
+directory so the change is committed with the package, never left as an
+ephemeral build-time tweak. This deterministic catalogue always runs first;
+the LLM is only a fallback for signatures it does not know, and an unknown
+failure returns repaired=false with the evidence a fallback needs.
 """
 import json
 import re
@@ -40,12 +42,24 @@ REPAIRS = (
 )
 
 
+def matched_repairs(build_log):
+    """Return every recognised (kind, value, explanation), in catalogue order.
+
+    A log can carry two known failures at once (an LTO link error and a
+    missing setuptools backend); repairing only the first just buys another
+    failed build.
+    """
+    return [
+        (kind, value, explanation)
+        for signatures, kind, value, explanation in REPAIRS
+        if any(signature in build_log for signature in signatures)
+    ]
+
+
 def matched_repair(build_log):
     """Return (kind, value, explanation) for the first recognised failure signature."""
-    for signatures, kind, value, explanation in REPAIRS:
-        if any(signature in build_log for signature in signatures):
-            return kind, value, explanation
-    return None, "", ""
+    matches = matched_repairs(build_log)
+    return matches[0] if matches else (None, "", "")
 
 
 def record_rationale(pkgbase, kind, value, explanation):
@@ -59,8 +73,8 @@ def record_rationale(pkgbase, kind, value, explanation):
             "evidence": "the failed build log of this package",
         }],
         "rejected": [{
-            "option": "stop and wait for a human",
-            "reason": "the signature is documented and the edit is mechanical",
+            "option": "ask the LLM fallback",
+            "reason": "the signature is documented and the edit is mechanical; deterministic repairs run first",
         }],
         "risks": [],
     }
@@ -75,31 +89,56 @@ def record_rationale(pkgbase, kind, value, explanation):
 
 
 def repair(pkgbase, build_log):
-    kind, value, explanation = matched_repair(build_log)
-    if not kind:
-        return {"repaired": False, "reason": "build failure did not match a known signature"}
+    matches = matched_repairs(build_log)
+    if not matches:
+        return {
+            "repaired": False,
+            "deterministic": True,
+            "reason": "build failure did not match a known signature; LLM fallback required",
+            "log_tail": build_log[-4000:],
+        }
     folder = ROOT / "packages" / pkgbase
     pkgbuild_path = folder / "PKGBUILD"
     srcinfo_path = folder / ".SRCINFO"
     if not pkgbuild_path.is_file() or not srcinfo_path.is_file():
-        return {"repaired": False, "reason": f"missing recipe files for {pkgbase}"}
-    if kind == "option":
-        pkgbuild, changed_build = add_build_option(pkgbuild_path.read_text(encoding="utf-8"), value)
-        srcinfo, changed_srcinfo = add_srcinfo_option(srcinfo_path.read_text(encoding="utf-8"), value)
-    else:
-        pkgbuild, changed_build = add_makedepend(pkgbuild_path.read_text(encoding="utf-8"), value)
-        srcinfo, changed_srcinfo = add_srcinfo_makedepend(srcinfo_path.read_text(encoding="utf-8"), value)
-    if not changed_build and not changed_srcinfo:
-        return {"repaired": False, "reason": f"{value} was already set; this failure needs a human"}
+        return {"repaired": False, "deterministic": True, "reason": f"missing recipe files for {pkgbase}"}
+    pkgbuild = pkgbuild_path.read_text(encoding="utf-8")
+    srcinfo = srcinfo_path.read_text(encoding="utf-8")
+    applied = []
+    for kind, value, explanation in matches:
+        if kind == "option":
+            pkgbuild, changed_build = add_build_option(pkgbuild, value)
+            srcinfo, changed_srcinfo = add_srcinfo_option(srcinfo, value)
+        else:
+            pkgbuild, changed_build = add_makedepend(pkgbuild, value)
+            srcinfo, changed_srcinfo = add_srcinfo_makedepend(srcinfo, value)
+        if changed_build or changed_srcinfo:
+            applied.append((kind, value, explanation))
+    if not applied:
+        values = ", ".join(value for _, value, _ in matches)
+        return {
+            "repaired": False,
+            "deterministic": True,
+            "reason": f"{values} already set; deterministic repair exhausted, LLM fallback required",
+            "log_tail": build_log[-4000:],
+        }
     pkgbuild_path.write_text(pkgbuild, encoding="utf-8")
     srcinfo_path.write_text(srcinfo, encoding="utf-8")
-    record_rationale(pkgbase, kind, value, explanation)
-    try:
-        repairs.record(folder, kind, value, explanation)
-    except (OSError, repairs.RepairError):
-        pass
-    return {"repaired": True, "kind": kind, "value": value, "reason": explanation}
-
+    for kind, value, explanation in applied:
+        record_rationale(pkgbase, kind, value, explanation)
+        try:
+            repairs.record(folder, kind, value, explanation)
+        except (OSError, repairs.RepairError):
+            pass
+    kind, value, explanation = applied[0]
+    return {
+        "repaired": True,
+        "deterministic": True,
+        "kind": kind,
+        "value": value,
+        "reason": explanation,
+        "repairs": [{"kind": k, "value": v, "reason": e} for k, v, e in applied],
+    }
 
 def main():
     if len(sys.argv) != 3:

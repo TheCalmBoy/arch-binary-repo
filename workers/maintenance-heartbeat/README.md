@@ -6,11 +6,11 @@ The repository's GitHub Actions workflow automatically deploys this Worker when 
 
 ## Configure and deploy
 
-Set these Worker variables/secrets in Cloudflare:
+Set these in Cloudflare:
 
-- `GITHUB_OWNER` — `TheCalmBoy`
-- `GITHUB_REPO` — `arch-binary-repo`
-- `GITHUB_DISPATCH_TOKEN` — fine-grained GitHub token or GitHub App installation token with Contents: write on this repository only. It is used only to send repository dispatches.
+- `GITHUB_OWNER` — `TheCalmBoy` (plain-text variable, in `wrangler.toml`)
+- `GITHUB_REPO` — `arch-binary-repo` (plain-text variable, in `wrangler.toml`)
+- `GITHUB_DISPATCH_TOKEN` — Worker **secret** (`wrangler secret put GITHUB_DISPATCH_TOKEN`), never a plain-text variable: fine-grained GitHub token or GitHub App installation token with Contents: write on this repository only. It is used only to send repository dispatches.
 
 The owner and repository values are prefilled in `wrangler.toml`; change them if this repository is moved.
 

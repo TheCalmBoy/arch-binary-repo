@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from aur_snapshot import unignore  # noqa: E402
+from aur_snapshot import OWNED_FILES, snapshot_fingerprint, unignore, write_lock  # noqa: E402
 from package_metadata import detect_build_method, detect_source_origin  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,14 +51,21 @@ def main():
         if not (checkout / "PKGBUILD").is_file() or not (checkout / ".SRCINFO").is_file():
             raise SystemExit("AUR snapshot is missing PKGBUILD or .SRCINFO")
         destination.mkdir(parents=True)
+        snapshot = {}
         for item in checkout.iterdir():
-            if item.name == ".git":
+            if item.name == ".git" or item.name in OWNED_FILES:
                 continue
             if item.is_symlink():
                 raise SystemExit(f"refusing symlink in AUR snapshot: {item.name}")
             target = destination / item.name
             shutil.copytree(item, target) if item.is_dir() else shutil.copy2(item, target)
-    unignore(destination, "package.toml", "RATIONALE.md")
+            for path in sorted(target.rglob("*")) if target.is_dir() else [target]:
+                if path.is_file():
+                    snapshot[path.relative_to(destination).as_posix()] = path.read_bytes()
+    # Record what upstream shipped (PKGBUILD included) so the first refresh
+    # can tell "unchanged" from "changed without a pkgrel bump".
+    write_lock(destination, snapshot_fingerprint(snapshot))
+    unignore(destination)
     descriptor = destination / "package.toml"
     acquisition = "aur-recipe"
     recipe = (destination / "PKGBUILD").read_text(encoding="utf-8")
@@ -74,7 +81,7 @@ def main():
     if ignored.returncode == 0:
         raise SystemExit("package.toml is ignored by .gitignore and would never be committed")
     print(f"Imported {requested} ({pkgbase}) without executing its PKGBUILD.")
-    print("Review the recipe and source changes, then commit the package directory.")
+    print("The recipe was imported verbatim; the normal build gate decides whether it publishes.")
 
 
 if __name__ == "__main__":

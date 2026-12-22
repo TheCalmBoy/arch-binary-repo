@@ -3,20 +3,46 @@
 Signed x86_64 pacman repository, built and published by GitHub Actions.
 Packages are release assets; Pages only serves a status page.
 
+The pipeline is autonomous and deterministic first: verified evidence,
+mechanical version/checksum updates, a known-failure repair catalogue, and
+hard validation gates decide what publishes. An LLM is only a fallback for
+ambiguous evidence or unknown build failures, it receives the full evidence
+bundle (diff, build log, validation output, catalog state), and its patch is
+re-validated deterministically before use. There is no human review step.
+
 ## Install
+
+Download the public key, then verify its fingerprint before trusting it.
+The release asset is mutable, so the fingerprint below — also committed in
+[`keys/repo-key.asc`](keys/repo-key.asc) — is the source of truth:
+
+```
+394F 275E 3772 D671 2500  9847 A8CB 77F6 A282 3A5A
+```
 
 ```bash
 curl -fL https://github.com/TheCalmBoy/arch-binary-repo/releases/download/repository/repo-key.asc -o /tmp/myrepo-key.asc
+gpg --show-keys --with-fingerprint /tmp/myrepo-key.asc
+# Stop unless the fingerprint printed is exactly the one above.
 sudo pacman-key --add /tmp/myrepo-key.asc
-sudo pacman-key --lsign-key A8CB77F6A2823A5A
+sudo pacman-key --lsign-key 394F275E3772D67125009847A8CB77F6A2823A5A
 ```
 
+Add the repository to `/etc/pacman.conf`:
+
 ```ini
-# /etc/pacman.conf
 [myrepo]
-SigLevel = Required DatabaseOptional
+SigLevel = Required DatabaseRequired
 Server = https://github.com/TheCalmBoy/arch-binary-repo/releases/download/repository
 ```
+
+> **Placement matters.** pacman prefers the first repository that contains a
+> package name, regardless of version. Put `[myrepo]` **above** `[core]` and
+> `[extra]` if you want this repository's builds of same-named packages
+> (for example `rasdaemon` or the `python-*` packages) to shadow the
+> official ones — that means trusting this repository over Arch for those
+> names. Put it **below** them and the official packages win; same-named
+> packages here will then never install.
 
 ```bash
 sudo pacman -Syu <package>
@@ -24,50 +50,75 @@ sudo pacman -Syu <package>
 
 ## Request a package
 
-Open **Issues → Add a package**.
+Open **Issues → Add a package** (the `add-package` label starts intake).
 
 | Source | What to fill in | Name it produces |
 | --- | --- | --- |
 | AUR | the AUR package name | keeps the AUR name |
-| GitHub release | `owner/repo` and the exact asset filename | ends in `-bin` |
+| GitHub release | `owner/repo` and the exact asset filename | `-bin` only for an upstream-binary repack |
 
-The pipeline collects evidence, asks the AI router for a recipe (deterministic
-fallback), builds it in a throwaway `archlinux:base-devel` container, opens a
-pull request, and merges it automatically when the branch build passes and only
-`packages/` changed. Merging to `main` publishes the signed package,
-`myrepo.db` and `status.json`.
+The pipeline collects evidence and generates the recipe deterministically;
+the AI router is consulted only when the evidence is ambiguous. It builds in
+a throwaway `archlinux:base-devel` container, opens a pull request, and
+merges it automatically when the branch build passes for the exact merged
+commit and only `packages/` changed. Merging to `main` publishes the signed
+package, `myrepo.db` and `status.json`.
 
 ## What it does
 
-- Imports AUR recipes without executing them.
+- Imports AUR recipes without executing them. The snapshot fingerprint
+  covers the whole PKGBUILD, so upstream recipe fixes sync even without a
+  pkgrel bump; recorded deterministic repairs are re-applied on refresh.
+- Updates GitHub-release packages deterministically: every occurrence of the
+  old version moves, quoted `pkgver` is read correctly, `pkgrel` resets on a
+  new version, is preserved when already current, and increments when the
+  same version is re-cut with different bytes.
 - Repacks upstream `.deb`, `.rpm`, AppImage, `.tar.*`, or an upstream `.pkg.tar.zst`.
 - Derives dependencies from ELF evidence; an unmappable soname is reported, never guessed.
 - Records why each recipe looks the way it does in `packages/<pkg>/RATIONALE.md`.
-- Repairs known build failures itself (`!lto`, missing `python-setuptools`, an
-  undeclared test dependency); an unknown failure is labelled `build-failure`.
+- Repairs known build failures itself (`!lto`, missing `python-setuptools`).
+  A build that only succeeds after a repair — or with `check()` disabled —
+  is verified but not published under the unrepaired recipe's hash; the
+  repaired recipe is committed by automation and rebuilt. Unknown failures
+  go to the LLM fallback with the full evidence bundle, then to a
+  `build-failure` label.
 - Runs a daily check at 03:23 UTC: a Cloudflare Worker dispatches
-  `daily-maintenance`, which refreshes AUR snapshots and verified release updates.
+  `daily-maintenance`, which refreshes AUR snapshots and verified release
+  updates. Reusable workflows receive only the secrets they need
+  (`AI_ROUTER_AUTH`), never inherited wholesale, and every GitHub Action is
+  pinned by commit SHA.
 
 ## Naming
 
-`-bin` means the contents were compiled upstream. A source build keeps its real
-name. The rule comes from `build_method`, not from the filename.
+The `-bin` suffix is only for upstream-binary repacks; a source build keeps
+its real name without `-bin`. The rule comes from `build_method`, not from
+the filename.
 
 ## Layout
 
 ```
 packages/<pkg>/                  PKGBUILD, .SRCINFO, package.toml, RATIONALE.md
 scripts/                         intake, generator, validators, repairs, analyzers
-workers/ai-router/               Cloudflare Worker: recipe repair and review
+workers/ai-router/               Cloudflare Worker: LLM fallback repair/review
 workers/maintenance-heartbeat/   cron dispatcher
+keys/                            public signing key + fingerprint
 .github/workflows/               intake, build/publish, deploys, tests
 ```
 
 ## Secrets
 
-`REPO_GPG_PRIVATE_KEY` and `REPO_GPG_KEY_ID` sign packages.
-`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` deploy the Workers.
-`AI_ROUTER_URL` and `AI_ROUTER_AUTH` drive the router. No credential belongs in
-the tree — `keys/` holds the public key only.
+No credential belongs in the tree or in a plain-text Worker variable.
+
+- GitHub Actions secrets: `REPO_GPG_PRIVATE_KEY` signs packages (the public
+  half is committed in `keys/`); `CLOUDFLARE_API_TOKEN` and
+  `CLOUDFLARE_ACCOUNT_ID` deploy the Workers; `AI_ROUTER_AUTH` is the
+  router bearer token. `REPO_GPG_KEY_ID` and `AI_ROUTER_URL` are
+  non-secret repository variables.
+- Cloudflare Worker secrets (`wrangler secret put`, never `[vars]`):
+  `AI_ROUTER_AUTH`, every `CF_API_TOKEN_<n>`, and the heartbeat's
+  `GITHUB_DISPATCH_TOKEN`. Account IDs (`CF_ACCOUNT_ID_<n>`) and caps are
+  not credentials and may stay variables. Tokens that previously lived as
+  plain-text variables must be rotated, since variable values are visible
+  in the dashboard and retained in version history.
 
 Scaffolding is MIT; packaged software keeps its own license.

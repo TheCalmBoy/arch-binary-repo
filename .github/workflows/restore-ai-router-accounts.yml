@@ -1,5 +1,10 @@
 name: Restore AI router account variables
 
+# Legacy recovery only. CF_API_TOKEN_<n> values belong in Worker secrets
+# (wrangler secret put), never plain-text variables; anything recovered
+# here has lived in version history as plain text and must be rotated and
+# re-set as a secret immediately after this workflow runs.
+
 on:
   workflow_dispatch:
 
@@ -15,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Recover prior account bindings without printing values
@@ -24,7 +29,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - name: Deploy the recovered variables
-        uses: cloudflare/wrangler-action@v4
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

@@ -1,5 +1,12 @@
-"""Open reviewable updates for custom packages pinned to GitHub Releases."""
+"""Deterministic updates for custom packages pinned to GitHub Releases.
 
+Version, asset, and checksum handling is fully deterministic; no model is
+consulted here. The LLM repair path only runs when the resulting recipe
+fails to build and no known deterministic repair applies, and it receives
+the evidence bundle recorded in UPDATE_EVIDENCE (release, diff, versions).
+"""
+
+import difflib
 import json
 import os
 import re
@@ -81,9 +88,63 @@ def replace_one(contents, pattern, replacement, description):
     return updated
 
 
+def unquote(value):
+    """Strip one layer of shell quoting: pkgver='0.3.1' means 0.3.1."""
+    value = value.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+        return value[1:-1]
+    return value
+
+
+def parse_assignment(contents, field):
+    """Read a simple top-level PKGBUILD assignment, quoted or not."""
+    match = re.search(rf"(?m)^{field}=([^\s#]+)", contents)
+    return unquote(match.group(1)) if match else None
+
+
+def parse_pkgrel(contents):
+    raw = parse_assignment(contents, "pkgrel")
+    if raw is None:
+        return None
+    # pkgrel may carry a decimal fraction (1.1); only the integer part is
+    # ours to increment, and a reset on a new pkgver is always plain 1.
+    return int(raw.split(".", 1)[0]) if raw.split(".", 1)[0].isdigit() else None
+
+
+def replace_all_version(text, old_version, new_version):
+    """Replace every occurrence of the old version, not just the first.
+
+    Asset URLs normally contain the version twice (tag in the path, version
+    in the filename); a first-occurrence replace freezes the second one and
+    the next update points at a file that does not exist.
+    """
+    if not old_version or old_version == new_version:
+        return text
+    # Bounded so 1.0 -> 1.0.1 does not rewrite the new version it just wrote,
+    # and 0.3.1 does not match inside 0.3.10 or 10.3.1.
+    pattern = re.compile(rf"(?<![0-9.]){re.escape(old_version)}(?![0-9]|\.[0-9])")
+    return pattern.sub(new_version, text)
+
+
+def expand_pattern(pattern, version, tag, old_version):
+    """Expand {pkgver}/{tag}, then fix any literal old version left behind.
+
+    Patterns generated from a concrete URL can still carry a hardcoded copy
+    of the version they were generated from (pacz-0.3.1-1-...); replacing
+    every remaining occurrence makes such a pattern update correctly
+    instead of 404ing on the next release.
+    """
+    return replace_all_version(pattern.format(pkgver=version, tag=tag), old_version, version)
+
+
+def truthy(value):
+    """package.toml booleans only: the string "false" is not true."""
+    return value is True or (isinstance(value, str) and value.lower() == "true")
+
+
 def update_package(folder, data):
     repo = data.get("github_repo")
-    release = latest_release(repo, bool(data.get("include_prereleases", False)))
+    release = latest_release(repo, truthy(data.get("include_prereleases", False)))
     if release is None:
         return f"{folder.name}: no matching GitHub release found"
 
@@ -97,19 +158,31 @@ def update_package(folder, data):
     pkgbuild_path = folder / "PKGBUILD"
     srcinfo_path = folder / ".SRCINFO"
     pkgbuild = pkgbuild_path.read_text(encoding="utf-8")
-    current_match = re.search(r"(?m)^pkgver=([^\n]+)$", pkgbuild)
-    if not current_match:
+    srcinfo = srcinfo_path.read_text(encoding="utf-8")
+    current = parse_assignment(pkgbuild, "pkgver")
+    if current is None:
         raise ValueError(f"{folder.name}: PKGBUILD has no simple pkgver assignment")
-    if current_match.group(1) == version:
-        return f"{folder.name}: already at {version}"
+    current_pkgrel = parse_pkgrel(pkgbuild)
+    if current_pkgrel is None:
+        raise ValueError(f"{folder.name}: PKGBUILD has no simple pkgrel assignment")
 
-    asset_name = data["release_asset"].format(pkgver=version, tag=tag)
+    asset_name = expand_pattern(data["release_asset"], version, tag, current)
     checksum = release_checksum(release, data["checksum_asset"], asset_name)
     if checksum is None:
-        return f"{folder.name}: release {tag} lacks {asset_name} or its SHA-256 entry; needs manual review"
+        return f"{folder.name}: release {tag} lacks {asset_name} or its SHA-256 entry; deterministic update refused; LLM fallback evidence bundle required"
 
+    recorded = re.search(r"(?m)^sha256sums=\(\s*['\"]?([0-9a-fA-F]{64})", pkgbuild)
+    if current == version and recorded and recorded.group(1).lower() == checksum:
+        # Already current: preserve pkgrel exactly as the maintainer left it.
+        return f"{folder.name}: already at {version}"
+    # New pkgver resets pkgrel to 1. The same pkgver with different bytes
+    # (a re-cut release) must still reach installed users, so pkgrel is
+    # incremented instead of republishing the same version silently.
+    new_pkgrel = 1 if current != version else current_pkgrel + 1
+
+    original_pkgbuild, original_srcinfo = pkgbuild, srcinfo
     pkgbuild = replace_one(pkgbuild, r"^pkgver=[^\n]+$", f"pkgver={version}", "PKGBUILD pkgver")
-    pkgbuild = replace_one(pkgbuild, r"^pkgrel=[^\n]+$", "pkgrel=1", "PKGBUILD pkgrel")
+    pkgbuild = replace_one(pkgbuild, r"^pkgrel=[^\n]+$", f"pkgrel={new_pkgrel}", "PKGBUILD pkgrel")
     pkgbuild = replace_one(
         pkgbuild,
         r"^sha256sums=\([^\n]*\)$",
@@ -119,7 +192,7 @@ def update_package(folder, data):
 
     source_line = re.search(r"(?m)^source=\(([^\n]*)\)$", pkgbuild)
     if source_line and "$" not in source_line.group(1) and data.get("srcinfo_source"):
-        new_source = data["srcinfo_source"].format(pkgver=version, tag=tag)
+        new_source = expand_pattern(data["srcinfo_source"], version, tag, current)
         pkgbuild = replace_one(
             pkgbuild,
             r"^source=\([^\n]*\)$",
@@ -140,15 +213,30 @@ def update_package(folder, data):
             f"PKGBUILD {tag_variable}",
         )
 
-    srcinfo = srcinfo_path.read_text(encoding="utf-8")
     srcinfo = replace_one(srcinfo, r"^(\s*pkgver\s*=\s*).+$", rf"\g<1>{version}", ".SRCINFO pkgver")
-    srcinfo = replace_one(srcinfo, r"^(\s*pkgrel\s*=\s*).+$", r"\g<1>1", ".SRCINFO pkgrel")
-    srcinfo = replace_one(srcinfo, r"^(\s*source\s*=\s*).+$", lambda _: "\tsource = " + data["srcinfo_source"].format(pkgver=version, tag=tag), ".SRCINFO source")
+    srcinfo = replace_one(srcinfo, r"^(\s*pkgrel\s*=\s*).+$", rf"\g<1>{new_pkgrel}", ".SRCINFO pkgrel")
+    if data.get("srcinfo_source"):
+        new_source = expand_pattern(data["srcinfo_source"], version, tag, current)
+        srcinfo = replace_one(srcinfo, r"^(\s*source\s*=\s*).+$", lambda _: "\tsource = " + new_source, ".SRCINFO source")
     srcinfo = replace_one(srcinfo, r"^(\s*sha256sums\s*=\s*).+$", rf"\g<1>{checksum}", ".SRCINFO SHA-256")
+
+    # Any other literal copy of the old version (a second occurrence in a
+    # source URL, a provides pin, a _version variable) moves too; leaving
+    # one behind is how an update ends up pointing at the old release.
+    pkgbuild = replace_all_version(pkgbuild, current, version)
+    srcinfo = replace_all_version(srcinfo, current, version)
 
     pkgbuild_path.write_text(pkgbuild, encoding="utf-8")
     srcinfo_path.write_text(srcinfo, encoding="utf-8")
     asset = {item["name"]: item for item in release.get("assets", [])}[asset_name]
+    diff = "".join(
+        difflib.unified_diff(
+            (original_pkgbuild + original_srcinfo).splitlines(keepends=True),
+            (pkgbuild + srcinfo).splitlines(keepends=True),
+            fromfile=f"packages/{folder.name}/ (before)",
+            tofile=f"packages/{folder.name}/ (after)",
+        )
+    )
     UPDATE_EVIDENCE[folder.name] = {
         "repository": repo,
         "release_tag": tag,
@@ -156,9 +244,13 @@ def update_package(folder, data):
         "asset_name": asset_name,
         "asset_url": asset["browser_download_url"],
         "asset_sha256": checksum,
+        "previous_version": current,
+        "previous_pkgrel": current_pkgrel,
+        "version": version,
+        "pkgrel": new_pkgrel,
+        "recipe_diff": diff[:6000],
     }
     return f"{folder.name}: updated to {version} ({tag}), SHA-256 verified from {data['checksum_asset']}"
-
 
 def main():
     updates = []
