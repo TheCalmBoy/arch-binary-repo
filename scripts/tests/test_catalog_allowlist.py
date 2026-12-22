@@ -220,6 +220,157 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(plan["decision"], "publish")
         self.assertEqual(plan["errors"], [])
 
+    def test_previous_arch_collision_keeps_catalog_arch_file(self):
+        # any + x86_64 at the same version are different identities.
+        # Pkgname-only dedup kept whichever path sorted first (any) and
+        # pruned the catalog-correct x86_64 file.
+        for previous in (
+                [record("foo-bin", "foo-bin", "2.0-1", arch="any",
+                        directory="/repository"),
+                 record("foo-bin", "foo-bin", "2.0-1", arch="x86_64",
+                        directory="/repository")],
+                [record("foo-bin", "foo-bin", "2.0-1", arch="x86_64",
+                        directory="/repository"),
+                 record("foo-bin", "foo-bin", "2.0-1", arch="any",
+                        directory="/repository")]):
+            with self.subTest(order=[item["arch"] for item in previous]):
+                plan = self.plan(
+                    previous=previous,
+                    entries=status(("foo-bin", "foo-bin", "2.0-1")))
+                self.assertEqual(plan["errors"], [])
+                self.assertEqual(
+                    plan["deletions"]["delete_files"],
+                    ["/repository/foo-bin-2.0-1-any.pkg.tar.zst"])
+                self.assertEqual(plan["deletions"]["remove_names"], [])
+                self.assertIn("stale_arch_pruned",
+                              {w["code"] for w in plan["warnings"]})
+                self.assertEqual(plan["final_expected"],
+                                 [{"name": "foo-bin", "pkgbase": "foo-bin",
+                                   "version": "2.0-1"}])
+                self.assertEqual(plan["decision"], "publish")
+
+    def test_previous_duplicate_same_identity_prunes_older(self):
+        previous = [record("foo-bin", "foo-bin", "1.9-1",
+                           directory="/repository"),
+                    record("foo-bin", "foo-bin", "2.0-1",
+                           directory="/repository")]
+        plan = self.plan(previous=previous,
+                         entries=status(("foo-bin", "foo-bin", "2.0-1")))
+        self.assertEqual(plan["deletions"]["delete_files"],
+                         ["/repository/foo-bin-1.9-1-x86_64.pkg.tar.zst"])
+        self.assertIn("duplicate_previous",
+                      {w["code"] for w in plan["warnings"]})
+
+    def test_sole_stale_arch_previous_kept_until_replacement(self):
+        # Catalog moved foo-bin to x86_64 but only the any file is
+        # published and nothing was rebuilt: keep the sole copy rather
+        # than deleting the package out of the repository.
+        previous = [record("foo-bin", "foo-bin", "2.0-1", arch="any",
+                           directory="/repository")]
+        plan = self.plan(previous=previous,
+                         entries=status(("foo-bin", "foo-bin", "2.0-1")))
+        self.assertEqual(plan["deletions"]["delete_files"], [])
+        self.assertEqual(plan["decision"], "noop")
+
+    def test_arch_change_same_version_not_dropped_prunes_old_arch(self):
+        previous = [record("foo-bin", "foo-bin", "2.0-1", arch="any",
+                           directory="/repository")]
+        plan = self.plan(
+            incoming=[record("foo-bin", "foo-bin", "2.0-1", arch="x86_64")],
+            previous=previous,
+            entries=status(("foo-bin", "foo-bin", "2.0-1")))
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual(len(plan["incoming"]), 1)
+        self.assertEqual(plan["deletions"]["delete_files"],
+                         ["/repository/foo-bin-2.0-1-any.pkg.tar.zst"])
+        self.assertEqual(plan["deletions"]["remove_names"], [])
+        self.assertIn("arch_change_same_version",
+                      {w["code"] for w in plan["warnings"]})
+        self.assertEqual(plan["decision"], "publish")
+
+    def test_downgrade_across_arch_rejected(self):
+        # Switching arch must not smuggle a downgrade past the guard:
+        # the published any file is newer than the incoming x86_64 one.
+        previous = [record("foo-bin", "foo-bin", "2.0-2", arch="any",
+                           directory="/repository")]
+        plan = self.plan(
+            incoming=[record("foo-bin", "foo-bin", "2.0-1", arch="x86_64")],
+            previous=previous)
+        self.assertIn("downgrade", self.codes(plan))
+
+    def test_incoming_same_pkgname_different_arch_not_duplicate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = make_catalog(tmp, {
+                "foo-bin": srcinfo("foo-bin", pkgver="2.0", arch="x86_64",
+                                   extra="arch = any")})
+            plan = allowlist.plan_publish(catalog, [
+                record("foo-bin", "foo-bin", "2.0-1", arch="any"),
+                record("foo-bin", "foo-bin", "2.0-1", arch="x86_64"),
+            ], [], [])
+            self.assertEqual(plan["errors"], [])
+            self.assertEqual(len(plan["incoming"]), 2)
+
+    def test_pkgbase_rename_same_version_not_dropped(self):
+        # Published under the old pkgbase, catalog now binds foo-bin to
+        # pkgbase foo-bin: a same-version artifact is the rename
+        # propagating, not an unchanged rebuild to drop.
+        previous = [record("foo", "foo-bin", "2.0-1", sha="b" * 64,
+                           directory="/repository")]
+        plan = self.plan(
+            incoming=[record("foo-bin", "foo-bin", "2.0-1", sha="c" * 64)],
+            previous=previous,
+            entries=status(("foo-bin", "foo", "2.0-1")))
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual(len(plan["incoming"]), 1)
+        self.assertIn("pkgbase_rename_same_version",
+                      {w["code"] for w in plan["warnings"]})
+        self.assertNotIn("same_version_different_content",
+                         {w["code"] for w in plan["warnings"]})
+        self.assertEqual(plan["final_expected"],
+                         [{"name": "foo-bin", "pkgbase": "foo-bin",
+                           "version": "2.0-1"}])
+        self.assertEqual(plan["decision"], "publish")
+
+    def test_pkgbase_rename_propagates_to_final_expected(self):
+        # No rebuild: the expected final pkgbase still comes from the
+        # catalog, so status (still carrying the old pkgbase) is
+        # refreshed instead of the rename looking already-propagated.
+        previous = [record("foo", "foo-bin", "2.0-1",
+                           directory="/repository")]
+        plan = self.plan(previous=previous,
+                         entries=status(("foo-bin", "foo", "2.0-1")))
+        self.assertEqual(plan["final_expected"],
+                         [{"name": "foo-bin", "pkgbase": "foo-bin",
+                           "version": "2.0-1"}])
+        self.assertTrue(plan["status_refresh"])
+        self.assertEqual(plan["decision"], "publish")
+        self.assertIn("status_pkgbase_mismatch",
+                      {w["code"] for w in plan["warnings"]})
+
+    def test_pkgbase_rename_and_arch_change_same_version(self):
+        previous = [record("foo", "foo-bin", "2.0-1", arch="any",
+                           directory="/repository")]
+        plan = self.plan(
+            incoming=[record("foo-bin", "foo-bin", "2.0-1", arch="x86_64")],
+            previous=previous,
+            entries=status(("foo-bin", "foo", "2.0-1")))
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual(len(plan["incoming"]), 1)
+        self.assertEqual(plan["deletions"]["delete_files"],
+                         ["/repository/foo-bin-2.0-1-any.pkg.tar.zst"])
+        self.assertEqual(plan["final_expected"],
+                         [{"name": "foo-bin", "pkgbase": "foo-bin",
+                           "version": "2.0-1"}])
+
+    def test_deletion_both_arches_remove_name_once(self):
+        previous = [record("gone-bin", "gone-bin", "1.0-1", arch="any",
+                           directory="/repository"),
+                    record("gone-bin", "gone-bin", "1.0-1", arch="x86_64",
+                           directory="/repository")]
+        plan = self.plan(previous=previous)
+        self.assertEqual(plan["deletions"]["remove_names"], ["gone-bin"])
+        self.assertEqual(len(plan["deletions"]["delete_files"]), 2)
+
     def test_deletion_propagates_with_no_new_packages(self):
         previous = [record("foo-bin", "foo-bin", "2.0-1",
                            directory="/repository"),
@@ -262,6 +413,12 @@ class PlanTests(unittest.TestCase):
             status(("foo-bin", "foo-bin", "2.0-1"),
                    ("gone", "gone", "1.0-1")), self.catalog)
         self.assertEqual([item["name"] for item in stale], ["gone"])
+        # A pkgbase rename is also pending work for the sentinel: the
+        # pkgname is still catalogued, but under a different pkgbase
+        # than status carries, so a publish run must propagate it.
+        stale = allowlist.deletion_pending(
+            status(("foo-bin", "foo", "2.0-1")), self.catalog)
+        self.assertEqual([item["name"] for item in stale], ["foo-bin"])
 
 
 class MatrixSentinelTests(unittest.TestCase):
