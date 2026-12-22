@@ -19,6 +19,6 @@ pkgbase = nyams-bin
 	options = !strip
 	options = !debug
 	source = nyams-bin.pkg.tar.zst::https://github.com/TheCalmBoy/nyams/releases/download/v0.1.0/nyams-0.1.0-1-any.pkg.tar.zst
-	sha256sums = SKIP
+	sha256sums = cb353f28eb2a9bb00ae3092f875f5ea331d8367bf63b10916079131c1ea7efc9
 
 pkgname = nyams-bin
