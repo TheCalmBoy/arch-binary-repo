@@ -1,0 +1,24 @@
+pkgbase = nyams-bin
+	pkgdesc = Cross-platform media stack manager with first-class Podman support
+	pkgver = 0.1.0
+	pkgrel = 1
+	url = https://github.com/TheCalmBoy/nyams
+	arch = any
+	license = MIT
+	depends = python
+	depends = python-dotenv
+	depends = python-yaml
+	depends = python-requests
+	depends = python-rich
+	depends = python-typer
+	optdepends = podman: run the media stack containers
+	optdepends = podman-compose: compose provider for the stack
+	provides = nyams
+	conflicts = nyams
+	noextract = nyams-bin.pkg.tar.zst
+	options = !strip
+	options = !debug
+	source = nyams-bin.pkg.tar.zst::https://github.com/TheCalmBoy/nyams/releases/download/v0.1.0/nyams-0.1.0-1-any.pkg.tar.zst
+	sha256sums = SKIP
+
+pkgname = nyams-bin
