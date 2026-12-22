@@ -33,7 +33,7 @@ jobs:
       matrix: ${{ steps.catalog.outputs.matrix }}
       has_packages: ${{ steps.catalog.outputs.has_packages }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - id: catalog
@@ -57,7 +57,7 @@ jobs:
       max-parallel: 4
       matrix: ${{ fromJSON(needs.catalog.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Check whether this recipe needs a build
@@ -82,7 +82,7 @@ jobs:
           mkdir -p build-logs
           set -o pipefail
           bash scripts/build-package.sh '${{ matrix.pkgbase }}' 2>&1 | tee "build-logs/${{ matrix.pkgbase }}.log"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: package-${{ matrix.pkgbase }}
@@ -105,12 +105,12 @@ jobs:
     outputs:
       published: ${{ steps.publish.outputs.published }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Prepare publisher tools
         run: pacman -Syu --noconfirm --needed gnupg python github-cli
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: incoming
           pattern: package-*
@@ -190,16 +190,23 @@ jobs:
              gh release view "$backup_tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release delete "$backup_tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
           fi
-          prune_assets=$(gh release view "$REPO_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --json assets --jq '.assets[].name' \
-            | python3 scripts/release_retention.py repository/*.pkg.tar.zst)
+          current_packages=(repository/*.pkg.tar.zst)
+          if ((${#current_packages[@]})); then
+            prune_assets=$(gh release view "$REPO_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --json assets --jq '.assets[].name' \
+              | python3 scripts/release_retention.py "${current_packages[@]}")
+          else
+            # Catalog emptied by deletion: every package asset is a zombie.
+            prune_assets=$(gh release view "$REPO_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --json assets --jq '.assets[].name | select(test("\\.pkg\\.tar\\.zst(\\.sig)?$"))')
+          fi
           if [[ -n "$prune_assets" ]]; then
             while IFS= read -r asset; do
               gh release delete-asset "$REPO_RELEASE_TAG" "$asset" \
                 --repo "$GITHUB_REPOSITORY" --yes
             done <<< "$prune_assets"
           fi
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         if: steps.publish.outputs.published == 'true'
         with:
           path: site
@@ -217,7 +224,7 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
 
   auto-merge:
     needs: build
@@ -231,32 +238,45 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - name: Merge when the branch build passed and only recipes changed
+      - name: Merge the exact built commit when only recipes changed
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.ref_name }}
+          BUILT_SHA: ${{ github.sha }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # Autonomous merge, bound to what was actually built: the PR head
+          # must still be the built SHA, the author must be the intake bot,
+          # and only packages/ may change. Any mismatch holds the PR
+          # unmerged (no human review step is introduced).
           number=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number')
           if [[ -z "$number" ]]; then echo "no open pull request for $BRANCH"; exit 0; fi
-          labels=$(gh pr view "$number" --repo "$REPO" --json labels --jq '[.labels[].name]|join(",")')
+          pr=$(gh pr view "$number" --repo "$REPO" --json author,headRefOid,labels,files)
+          author=$(printf '%s' "$pr" | jq -r '.author.login')
+          head_sha=$(printf '%s' "$pr" | jq -r '.headRefOid')
+          case "$author" in
+            'github-actions[bot]'|'app/github-actions') ;;
+            *) echo "::notice::#$number author $author is not the intake bot; not auto-merging"; exit 0 ;;
+          esac
+          if [[ "$head_sha" != "$BUILT_SHA" ]]; then
+            echo "::notice::#$number head $head_sha is not the built commit $BUILT_SHA; not auto-merging"
+            exit 0
+          fi
+          labels=$(printf '%s' "$pr" | jq -r '[.labels[].name]|join(",")')
           case ",$labels," in
             *,no-auto-merge,*) echo "::notice::#$number is held by the no-auto-merge label"; exit 0 ;;
           esac
-          files=$(gh pr view "$number" --repo "$REPO" --json files --jq '.files[].path')
+          files=$(printf '%s' "$pr" | jq -r '.files[].path')
           outside=$(printf '%s\n' "$files" | grep -vE '^packages/' || true)
           if [[ -n "$outside" ]]; then
-            echo "::notice::#$number touches files outside packages/; leaving it for review"
+            echo "::notice::#$number touches files outside packages/; not auto-merging"
             printf '%s\n' "$outside"
             exit 0
           fi
           if [[ -z "$files" ]]; then echo "::notice::#$number changes nothing"; exit 0; fi
-          echo "branch build passed for #$number; merging"
+          echo "branch build passed for #$number at $BUILT_SHA; merging that exact commit"
           printf '%s\n' "$files"
-          gh pr merge "$number" --repo "$REPO" --squash --delete-branch
-          # A merge performed with GITHUB_TOKEN does not trigger workflows, so the
-          # publish run must be asked for explicitly; otherwise the package waits
-          # for an unrelated push to carry it to main.
+          gh pr merge "$number" --repo "$REPO" --squash --delete-branch --match-head-commit "$BUILT_SHA"
           gh workflow run build-publish.yml --repo "$REPO" --ref main
-          gh pr comment "$number" --repo "$REPO" --body "Merged automatically: the branch build passed and the change is confined to \`packages/\`. The publish job on \`main\` builds and signs the package."
+          gh pr comment "$number" --repo "$REPO" --body "Merged automatically: the branch build passed for the exact merged commit, the author is the intake bot, and the change is confined to \`packages/\`. Deterministic gates decide; no human review. The publish job on \`main\` builds and signs the package."

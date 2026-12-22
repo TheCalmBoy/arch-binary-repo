@@ -1,4 +1,11 @@
-"""Read and validate the reviewed package catalog."""
+"""Read and validate the package catalog.
+
+The catalog is the signing allowlist: .SRCINFO identity (pkgbase,
+pkgnames, version, arch, declared relations) is parsed and validated by
+catalog_allowlist.py here, at matrix time, so a malformed catalog fails
+deterministically before anything is built or signed.  No human review
+is involved; the machine gate plus the evidence bundle is the control.
+"""
 
 import json
 import re
@@ -8,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from catalog_allowlist import parse_srcinfo, spec_for  # noqa: E402
 from package_metadata import enforce_naming, resolve_provenance  # noqa: E402
 PACKAGES = ROOT / "packages"
 NAME = re.compile(r"^[A-Za-z0-9@._+-]+$")
@@ -41,19 +49,19 @@ def catalog():
         acquisition = data.get("acquisition", default_acquisition)
         if acquisition not in {"upstream-binary", "aur-recipe", "aur-binary", "aur-source", "github-source", "custom"}:
             raise ValueError(f"{pkgbase}: unsupported acquisition method {acquisition!r}")
-        srcinfo_lines = srcinfo.read_text(encoding="utf-8").splitlines()
-        src_pkgbase = next((line.partition("=")[2].strip() for line in srcinfo_lines if line.partition("=")[0].strip() == "pkgbase"), None)
-        if src_pkgbase != pkgbase:
+        parsed = parse_srcinfo(srcinfo.read_text(encoding="utf-8"),
+                               source=f"packages/{pkgbase}/.SRCINFO")
+        if parsed["pkgbase"] != pkgbase:
             raise ValueError(f"{pkgbase}: .SRCINFO pkgbase does not match package.toml")
-        for line in srcinfo_lines:
-            key, separator, value = line.partition("=")
-            if separator and key.strip() == "pkgname":
-                name = value.strip()
-                if not NAME.fullmatch(name) or name in package_names:
-                    raise ValueError(f"{pkgbase}: package name must be unique and end in -bin: {name!r}")
-                package_names.add(name)
-        if not any(line.partition("=")[0].strip() == "pkgname" for line in srcinfo_lines):
-            raise ValueError(f"{pkgbase}: .SRCINFO declares no pkgname")
+        for name in parsed["packages"]:
+            if name in package_names:
+                raise ValueError(f"{pkgbase}: pkgname must be unique across the catalog: {name!r}")
+            package_names.add(name)
+            spec = spec_for(parsed, name)
+            if not {"x86_64", "any"}.intersection(spec["arch"]):
+                raise ValueError(
+                    f"{name}: arch {spec['arch']} contains neither x86_64 nor "
+                    "any; this repository cannot publish it")
         build_method, source_origin = resolve_provenance(data, recipe.read_text(encoding="utf-8"))
         enforce_naming(build_method, pkgbase)
         result.append({"pkgbase": pkgbase, "source": source,

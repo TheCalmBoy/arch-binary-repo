@@ -1,7 +1,10 @@
 """Validate built package metadata and reject unsafe archive member names.
 
-Hard checks stop the build: package identity, archive member safety, symlink
-escapes, ELF architecture, zstd integrity, `pacman -Qip`, and declared
+Hard checks stop the build: package identity bound to the git catalog
+(`packages/<pkgbase>/.SRCINFO` pkgname/version/arch and declared
+provides/conflicts/replaces), archive member safety, setuid/setgid and
+world-writable members, undeclared install scriptlets, symlink escapes,
+ELF architecture, zstd integrity, `pacman -Qip`, and declared
 dependency resolution against the configured repositories (a dependency
 pacman cannot resolve makes the package uninstallable, however cleanly it
 built).  Advisory checks only print `::warning::` lines: package metadata
@@ -9,6 +12,7 @@ hygiene, missing shared libraries, desktop entries, license files and
 namcap findings.
 """
 
+import json
 import os
 import posixpath
 import re
@@ -82,6 +86,223 @@ def own_package_names():
             if sep and key.strip() == "pkgname" and value.strip():
                 names.add(value.strip())
     return names
+
+
+# --- catalog allowlist ---------------------------------------------------
+# This file is copied alone into the intake preflight container
+# (package-intake.yml), so the .SRCINFO binding is deliberately
+# self-contained here instead of importing catalog_allowlist.py, which
+# holds the publish-side planner.  Tests cross-check both parsers against
+# the real catalog so they cannot drift apart silently.
+PKGVER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~^]*$")
+PKGREL = re.compile(r"^[0-9][0-9.]*$")
+# makepkg auto-generates soname provides (libfoo.so=1-64); those are the
+# only provides an artifact may carry beyond the .SRCINFO declaration.
+SONAME_PROVIDES = re.compile(r"^[A-Za-z0-9._+-]+\.so(\.[0-9]+)*(=[^ \t]+)?$")
+# .PKGINFO key -> .SRCINFO key ("conflict" is singular in .PKGINFO).
+RELATIONS = {"provides": "provides", "conflict": "conflicts", "replaces": "replaces"}
+# The one legitimate setuid file in the catalog: Chromium's sandbox
+# helper, chmod 4755 in packages/ungoogled-chromium-bin/PKGBUILD.  Any
+# other setuid/setgid regular file is rejected; adding an exception is a
+# deliberate, reviewed-in-git change to this table, never an artifact's
+# own claim.
+SETUID_ALLOWLIST = {
+    ("ungoogled-chromium-bin", "ungoogled-chromium-bin",
+     "usr/lib/chromium/chrome-sandbox"),
+}
+ROOT_MEMBERS = {".PKGINFO", ".MTREE", ".BUILDINFO"}
+
+
+def parse_srcinfo(text, source=".SRCINFO"):
+    """Parse .SRCINFO into global attributes plus per-pkgname sections."""
+    parsed = {"pkgbase": None, "global": {}, "packages": {}}
+    section = parsed["global"]
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        key, separator, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if not separator or not key or not value:
+            raise ValueError(f"{source}:{lineno}: malformed .SRCINFO line {line!r}")
+        if key == "pkgbase":
+            if parsed["pkgbase"] is not None or section is not parsed["global"]:
+                raise ValueError(f"{source}:{lineno}: duplicate or misplaced pkgbase")
+            parsed["pkgbase"] = value
+            continue
+        if key == "pkgname":
+            if not NAME.fullmatch(value) or value in parsed["packages"]:
+                raise ValueError(f"{source}:{lineno}: invalid or duplicate pkgname {value!r}")
+            section = parsed["packages"][value] = {}
+            continue
+        section.setdefault(key, []).append(value)
+    if not parsed["pkgbase"] or not NAME.fullmatch(parsed["pkgbase"]):
+        raise ValueError(f"{source}: missing or invalid pkgbase")
+    if not parsed["packages"]:
+        raise ValueError(f"{source}: declares no pkgname")
+    return parsed
+
+
+def _srcinfo_scalar(parsed, pkgname, key):
+    values = parsed["packages"].get(pkgname, {}).get(key) \
+        or parsed["global"].get(key) or []
+    return values[0] if values else None
+
+
+def _srcinfo_values(parsed, pkgname, key, arch=None):
+    keys = [key] + ([f"{key}_{arch}"] if arch else
+                    [name for name in list(parsed["global"])
+                     + list(parsed["packages"].get(pkgname, {}))
+                     if name.startswith(key + "_")])
+    result = []
+    for name in keys:
+        for scope in (parsed["global"], parsed["packages"].get(pkgname, {})):
+            for value in scope.get(name, []):
+                if value not in result:
+                    result.append(value)
+    return result
+
+
+def srcinfo_spec(parsed, pkgname, arch=None):
+    """The exact identity one catalog pkgname is allowed to be signed as."""
+    if pkgname not in parsed["packages"]:
+        raise ValueError(f"{parsed['pkgbase']}: {pkgname!r} is not in .SRCINFO")
+    epoch = _srcinfo_scalar(parsed, pkgname, "epoch")
+    pkgver = _srcinfo_scalar(parsed, pkgname, "pkgver")
+    pkgrel = _srcinfo_scalar(parsed, pkgname, "pkgrel")
+    arches = _srcinfo_values(parsed, pkgname, "arch")
+    if epoch is not None and not epoch.isdigit():
+        raise ValueError(f"{pkgname}: invalid epoch {epoch!r}")
+    if not pkgver or not PKGVER.fullmatch(pkgver):
+        raise ValueError(f"{pkgname}: missing or invalid pkgver {pkgver!r}")
+    if not pkgrel or not PKGREL.fullmatch(pkgrel):
+        raise ValueError(f"{pkgname}: missing or invalid pkgrel {pkgrel!r}")
+    if not arches:
+        raise ValueError(f"{pkgname}: .SRCINFO declares no arch")
+    version = f"{pkgver}-{pkgrel}"
+    return {
+        "pkgbase": parsed["pkgbase"], "pkgname": pkgname, "epoch": epoch,
+        "pkgver": pkgver, "pkgrel": pkgrel,
+        "version": f"{epoch}:{version}" if epoch else version,
+        "arch": arches,
+        "relations": {srcinfo_key: _srcinfo_values(parsed, pkgname, srcinfo_key, arch)
+                      for srcinfo_key in RELATIONS.values()},
+        "install": _srcinfo_scalar(parsed, pkgname, "install"),
+        "changelog": _srcinfo_scalar(parsed, pkgname, "changelog"),
+    }
+
+
+def catalog_srcinfo(expected_pkgbase):
+    """Load packages/<pkgbase>/.SRCINFO relative to this script.
+
+    Works in the full checkout and in the intake preflight, which copies
+    this script plus the single candidate package directory.
+    """
+    path = Path(__file__).resolve().parent.parent / "packages" \
+        / expected_pkgbase / ".SRCINFO"
+    if not path.is_file():
+        raise ValueError(
+            f"no catalog .SRCINFO for {expected_pkgbase!r} at {path}; "
+            "an artifact with no git catalog entry is never validated "
+            "against itself")
+    parsed = parse_srcinfo(path.read_text(encoding="utf-8"), source=str(path))
+    if parsed["pkgbase"] != expected_pkgbase:
+        raise ValueError(
+            f".SRCINFO pkgbase {parsed['pkgbase']!r} != expected {expected_pkgbase!r}")
+    return parsed
+
+
+def check_artifact_against_spec(metadata, spec, filename):
+    """Deterministic identity/relation errors for one artifact (pure)."""
+    errors = []
+
+    def single(key):
+        values = metadata.get(key, [])
+        return values[0] if len(values) == 1 else None
+
+    for key, wanted in (("pkgbase", spec["pkgbase"]), ("pkgname", spec["pkgname"]),
+                        ("pkgver", spec["version"])):
+        actual = single(key)
+        if actual != wanted:
+            errors.append(f".PKGINFO {key} {actual!r} != .SRCINFO {wanted!r}")
+    arch = single("arch")
+    if arch not in spec["arch"] or arch not in {"x86_64", "any"}:
+        errors.append(f".PKGINFO arch {arch!r} is not in .SRCINFO arch "
+                      f"{spec['arch']} for this repository")
+    wanted_name = (f"{spec['pkgname']}-{spec['pkgver']}-{spec['pkgrel']}"
+                   f"-{arch}.pkg.tar.zst")
+    if filename != wanted_name:
+        errors.append(f"artifact filename {filename!r} != expected {wanted_name!r}")
+    for pkginfo_key, srcinfo_key in RELATIONS.items():
+        allowed = set(spec["relations"].get(srcinfo_key, []))
+        for value in metadata.get(pkginfo_key, []):
+            if value in allowed:
+                continue
+            if pkginfo_key == "provides" and SONAME_PROVIDES.fullmatch(value):
+                continue  # makepkg-generated soname provides
+            errors.append(
+                f"undeclared {srcinfo_key} {value!r}: not in "
+                f"packages/{spec['pkgbase']}/.SRCINFO "
+                f"(declared: {sorted(allowed)}); artifact-only relations "
+                "are never signed")
+    return errors
+
+
+def check_root_members(members, spec):
+    """Only declared scriptlets/changelogs may ride at the archive root."""
+    errors = []
+    roots = {path.removeprefix("./").rstrip("/") for path in members
+             if "/" not in path.removeprefix("./").rstrip("/")}
+    allowed = set(ROOT_MEMBERS)
+    if spec["install"]:
+        allowed.add(".INSTALL")
+    if spec["changelog"]:
+        allowed.add(".CHANGELOG")
+    for member in sorted(roots):
+        if member.startswith(".") and member not in allowed:
+            errors.append(
+                f"undeclared root member {member!r} in artifact "
+                f"(allowed: {sorted(allowed)}); an .INSTALL scriptlet "
+                "must be declared with install= in the recipe/.SRCINFO")
+    if spec["install"] and ".INSTALL" not in roots:
+        errors.append(f".SRCINFO declares install={spec['install']} but the "
+                      "artifact has no .INSTALL member")
+    if ".PKGINFO" not in roots:
+        errors.append("artifact has no .PKGINFO member")
+    return errors
+
+
+def unsafe_mode_entries(payload, pkgbase, pkgname):
+    """Setuid/setgid files and world-writable members (pure).
+
+    World-writable sticky directories (1777, the /tmp pattern) are the
+    one legitimate exception; setgid directories are left alone, setuid
+    or setgid regular files are not, apart from SETUID_ALLOWLIST.
+    """
+    errors = []
+    for name, mode, kind in (payload or {}).get("modes", []):
+        if kind == "file" and mode & 0o6000:
+            if (pkgbase, pkgname, name) in SETUID_ALLOWLIST and mode & 0o4000 \
+                    and not mode & 0o2000:
+                continue
+            errors.append(f"setuid/setgid file {name} (mode {mode:04o}) is "
+                          "not in the catalog setuid allowlist")
+        if mode & 0o002 and not (kind == "dir" and mode & 0o1000):
+            errors.append(f"world-writable {kind} {name} (mode {mode:04o})")
+    for name in (payload or {}).get("special", []):
+        errors.append(f"special file member {name} (device/fifo) must not "
+                      "ship in a package")
+    return errors
+
+
+def fail_with_evidence(message, evidence):
+    """Reject with a complete evidence bundle for LLM-fallback diagnosis."""
+    bundle = {"schema": "arch-binary/validate-evidence/v1",
+              "decision": "reject", "error": message, **evidence}
+    print("EVIDENCE_BUNDLE_BEGIN", file=sys.stderr)
+    print(json.dumps(bundle, indent=2, sort_keys=True, default=str),
+          file=sys.stderr)
+    print("EVIDENCE_BUNDLE_END", file=sys.stderr)
+    raise SystemExit(message)
 
 
 def pacman_resolves(dependency):
@@ -279,18 +500,23 @@ def scan_stream(stream):
         "elf_bytes": 0,
         "elf_skipped": 0,
         "desktop": [],
+        "modes": [],
+        "special": [],
     }
     with tarfile.open(fileobj=stream, mode="r|") as archive:
         for member in archive:
             name = member.name.removeprefix("./").rstrip("/")
             if member.isdir():
                 payload["dirs"].append(name)
+                payload["modes"].append((name, member.mode, "dir"))
                 continue
             if member.issym() or member.islnk():
                 payload["links"].append(name)
                 continue
             if not member.isreg():
+                payload["special"].append(name)
                 continue
+            payload["modes"].append((name, member.mode, "file"))
             payload["files"].append(name)
             handle = archive.extractfile(member)
             if handle is None:
@@ -473,6 +699,7 @@ def report_namcap(package):
         warn(f"namcap: {len(lines) - MAX_NAMCAP_LINES} further line(s) omitted")
 
 
+
 def main():
     args = sys.argv[2:]
     check_dependencies = bool(args and args[0] == "--check-dependencies")
@@ -482,30 +709,62 @@ def main():
         raise SystemExit("usage: validate-package.py EXPECTED-PKGBASE [--check-dependencies] PACKAGE...")
     expected = sys.argv[1]
     if not NAME.fullmatch(expected):
-        raise SystemExit("expected pkgbase must end in -bin")
+        raise SystemExit(f"invalid expected pkgbase: {expected!r}")
+    try:
+        parsed = catalog_srcinfo(expected)
+        catalog_specs = {pkgname: srcinfo_spec(parsed, pkgname)
+                         for pkgname in parsed["packages"]}
+    except (OSError, ValueError) as error:
+        fail_with_evidence(str(error), {"expected_pkgbase": expected})
     seen = set()
+    seen_files = set()
     for package in map(Path, args):
-        info = output("bsdtar", "-xOf", str(package), ".PKGINFO")
+        try:
+            info = output("bsdtar", "-xOf", str(package), ".PKGINFO")
+        except Exception as error:
+            fail_with_evidence(
+                f"could not read .PKGINFO from {package.name}: {error}",
+                {"expected_pkgbase": expected, "artifact": package.name,
+                 "catalog": catalog_specs})
         metadata = {}
         for line in info.splitlines():
             key, sep, value = line.partition(" = ")
             if sep:
-                metadata.setdefault(key, []).append(value)
-        pkgbase = metadata.get("pkgbase", [""])[0]
+                metadata.setdefault(key, []).append(value.strip())
         name = metadata.get("pkgname", [""])[0]
         arch = metadata.get("arch", [""])[0]
-        version = metadata.get("pkgver", [""])[0]
-        if (pkgbase != expected or not NAME.fullmatch(name)
-                or arch not in {"x86_64", "any"} or not version):
-            raise SystemExit(f"invalid metadata in {package.name}: pkgbase={pkgbase!r}, pkgname={name!r}, arch={arch!r}")
+        evidence = {"expected_pkgbase": expected, "artifact": package.name,
+                    "artifact_metadata": metadata, "catalog": catalog_specs}
+        if name not in catalog_specs:
+            fail_with_evidence(
+                f"invalid metadata in {package.name}: pkgname={name!r} is not "
+                f"declared in packages/{expected}/.SRCINFO "
+                f"(declared: {sorted(catalog_specs)}); extras are never signed",
+                evidence)
         if name in seen:
-            raise SystemExit(f"duplicate package name: {name}")
+            fail_with_evidence(f"duplicate package name: {name}", evidence)
+        if package.name in seen_files:
+            fail_with_evidence(f"duplicate artifact filename: {package.name}",
+                               evidence)
         seen.add(name)
+        seen_files.add(package.name)
+        spec = srcinfo_spec(parsed, name, arch=arch)
+        evidence["spec"] = spec
+        errors = check_artifact_against_spec(metadata, spec, package.name)
+        if errors:
+            fail_with_evidence(
+                f"artifact does not match the git catalog allowlist: "
+                + "; ".join(errors), evidence)
         members = output("bsdtar", "-tf", str(package)).splitlines()
         if not members or any(
             path.startswith("/") or ".." in Path(path.removeprefix("./")).parts for path in members
         ):
-            raise SystemExit(f"unsafe archive member path in {package.name}")
+            fail_with_evidence(f"unsafe archive member path in {package.name}",
+                               {**evidence, "members": members})
+        errors = check_root_members(members, spec)
+        if errors:
+            fail_with_evidence("; ".join(errors),
+                               {**evidence, "members": members})
         installed = {path.removeprefix("./").rstrip("/") for path in members}
         listing = output("bsdtar", "-tvf", str(package)).splitlines()
         for line in listing:
@@ -518,13 +777,26 @@ def main():
             member_path = member.split()[-1].removeprefix("./")
             if target.startswith("/"):
                 if posixpath.normpath(target).lstrip("/") not in installed:
-                    raise SystemExit(f"link target leaves the package contents in {package.name}: {member_path} -> {target}")
+                    fail_with_evidence(
+                        f"link target leaves the package contents in "
+                        f"{package.name}: {member_path} -> {target}", evidence)
                 print(f"::warning::absolute symlink inside the package: {member_path} -> {target}")
                 continue
             resolved = posixpath.normpath(posixpath.join(posixpath.dirname(member_path), target))
             if resolved == ".." or resolved.startswith("../"):
-                raise SystemExit(f"unsafe link target in {package.name}: {target}")
+                fail_with_evidence(
+                    f"unsafe link target in {package.name}: {target}", evidence)
         payload = scan_payload(package)
+        if payload is None:
+            fail_with_evidence(
+                f"could not inspect the payload of {package.name}; refusing "
+                "to validate modes/ELF architecture blind", evidence)
+        errors = unsafe_mode_entries(payload, expected, name)
+        if errors:
+            fail_with_evidence(
+                f"unsafe member modes in {package.name}: " + "; ".join(errors),
+                {**evidence, "modes": payload.get("modes", []),
+                 "special": payload.get("special", [])})
         facts = inspect_elfs(payload)
         enforce_elf_architecture(package, payload, facts, arch)
         report_missing_libraries(package, payload, facts)
@@ -540,6 +812,16 @@ def main():
         output("pacman", "-Qip", str(package))
     if not seen:
         raise SystemExit("no package artifacts were validated")
+    missing = sorted(set(catalog_specs) - seen)
+    if missing:
+        # A partial split build must not silently drop members at publish;
+        # removing a member means removing it from .SRCINFO, after which
+        # deletion propagation removes it from the repository.
+        fail_with_evidence(
+            f"pkgbase {expected} validated only {sorted(seen)}; split "
+            f"member(s) {missing} declared in .SRCINFO are missing",
+            {"expected_pkgbase": expected, "catalog": catalog_specs,
+             "validated": sorted(seen), "missing": missing})
 
 
 if __name__ == "__main__":

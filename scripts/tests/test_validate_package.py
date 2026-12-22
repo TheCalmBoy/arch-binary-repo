@@ -412,5 +412,131 @@ class DependencyResolutionGateTests(unittest.TestCase):
             self.run_verify(["gtk3"], resolvable={"gtk3"})
 
 
+class CatalogAllowlistTests(unittest.TestCase):
+    """Artifact identity is bound to git .SRCINFO, never to itself."""
+
+    SRCINFO = """pkgbase = foo-bin
+\tpkgver = 2.0
+\tpkgrel = 1
+\tarch = x86_64
+\tprovides = foo=2.0
+\tconflicts = foo
+\treplaces = foo-old
+\tinstall = foo-bin.install
+
+pkgname = foo-bin
+"""
+
+    def spec(self, arch="x86_64"):
+        parsed = validate_package.parse_srcinfo(self.SRCINFO)
+        return validate_package.srcinfo_spec(parsed, "foo-bin", arch=arch)
+
+    def metadata(self, **overrides):
+        metadata = {"pkgbase": ["foo-bin"], "pkgname": ["foo-bin"],
+                    "pkgver": ["2.0-1"], "arch": ["x86_64"],
+                    "provides": ["foo=2.0"], "conflict": ["foo"],
+                    "replaces": ["foo-old"]}
+        metadata.update(overrides)
+        return metadata
+
+    def test_declared_identity_and_relations_pass(self):
+        errors = validate_package.check_artifact_against_spec(
+            self.metadata(provides=["foo=2.0", "libfoo.so=1-64"]),
+            self.spec(), "foo-bin-2.0-1-x86_64.pkg.tar.zst")
+        self.assertEqual(errors, [])
+
+    def test_extra_relations_version_arch_and_filename_rejected(self):
+        cases = [
+            ({"replaces": ["pacman"]}, "foo-bin-2.0-1-x86_64.pkg.tar.zst",
+             "undeclared replaces 'pacman'"),
+            ({"provides": ["pacman=7.0"]}, "foo-bin-2.0-1-x86_64.pkg.tar.zst",
+             "undeclared provides"),
+            ({"conflict": ["glibc"]}, "foo-bin-2.0-1-x86_64.pkg.tar.zst",
+             "undeclared conflicts"),
+            ({"pkgver": ["9.9-1"]}, "foo-bin-9.9-1-x86_64.pkg.tar.zst",
+             "pkgver '9.9-1' != .SRCINFO '2.0-1'"),
+            ({"arch": ["any"]}, "foo-bin-2.0-1-any.pkg.tar.zst",
+             "arch 'any' is not in .SRCINFO"),
+            ({}, "renamed.pkg.tar.zst", "filename 'renamed.pkg.tar.zst'"),
+        ]
+        for overrides, filename, needle in cases:
+            with self.subTest(needle=needle):
+                errors = validate_package.check_artifact_against_spec(
+                    self.metadata(**overrides), self.spec(), filename)
+                self.assertTrue(any(needle in error for error in errors),
+                                errors)
+
+    def test_undeclared_install_scriptlet_rejected_declared_required(self):
+        spec = self.spec()
+        self.assertEqual(validate_package.check_root_members(
+            [".PKGINFO", ".MTREE", ".INSTALL", "usr/bin/foo"], spec), [])
+        errors = validate_package.check_root_members(
+            [".PKGINFO", ".MTREE", "usr/bin/foo"], spec)
+        self.assertTrue(any("no .INSTALL" in error for error in errors))
+        parsed = validate_package.parse_srcinfo(
+            self.SRCINFO.replace("\tinstall = foo-bin.install\n", ""))
+        bare = validate_package.srcinfo_spec(parsed, "foo-bin")
+        errors = validate_package.check_root_members(
+            [".PKGINFO", ".INSTALL", "usr/bin/foo"], bare)
+        self.assertTrue(any("undeclared root member '.INSTALL'" in error
+                            for error in errors), errors)
+
+    def test_unsafe_modes(self):
+        payload = {"modes": [("usr/bin/foo", 0o4755, "file"),
+                             ("usr/bin/bar", 0o2755, "file"),
+                             ("usr/share/foo", 0o777, "dir"),
+                             ("var/tmp", 0o1777, "dir"),
+                             ("var/lib/foo", 0o2770, "dir"),
+                             ("usr/bin/baz", 0o755, "file")],
+                   "special": ["dev/foo"]}
+        errors = validate_package.unsafe_mode_entries(
+            payload, "foo-bin", "foo-bin")
+        self.assertEqual(len(errors), 4, errors)
+        self.assertTrue(any("setuid/setgid file usr/bin/foo" in e
+                            for e in errors))
+        self.assertTrue(any("world-writable dir usr/share/foo" in e
+                            for e in errors))
+        self.assertTrue(any("special file member dev/foo" in e
+                            for e in errors))
+
+    def test_chromium_sandbox_is_the_only_setuid_exception(self):
+        payload = {"modes": [("usr/lib/chromium/chrome-sandbox",
+                              0o4755, "file")], "special": []}
+        self.assertEqual(validate_package.unsafe_mode_entries(
+            payload, "ungoogled-chromium-bin", "ungoogled-chromium-bin"), [])
+        self.assertTrue(validate_package.unsafe_mode_entries(
+            payload, "foo-bin", "foo-bin"))
+
+    def test_scan_stream_records_modes_and_special_files(self):
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w") as archive:
+            member = tarfile.TarInfo("usr/bin/foo")
+            member.size = 1
+            member.mode = 0o4755
+            archive.addfile(member, io.BytesIO(b"x"))
+            fifo = tarfile.TarInfo("run/foo")
+            fifo.type = tarfile.FIFOTYPE
+            archive.addfile(fifo)
+        buffer.seek(0)
+        state = validate_package.scan_stream(buffer)
+        self.assertIn(("usr/bin/foo", 0o4755, "file"), state["modes"])
+        self.assertEqual(state["special"], ["run/foo"])
+
+    def test_parsers_agree_on_the_real_catalog(self):
+        """validate-package.py is copied alone into intake preflight, so
+        its parser is duplicated; this pins it to catalog_allowlist.py."""
+        import sys as _sys
+        scripts = Path(__file__).resolve().parents[1]
+        _sys.path.insert(0, str(scripts))
+        import catalog_allowlist
+        catalog = catalog_allowlist.load_catalog(scripts.parent)
+        self.assertIn("nyams-bin", catalog["packages"])
+        for pkgbase, entry in catalog["packages"].items():
+            parsed = validate_package.catalog_srcinfo(pkgbase)
+            for pkgname, expected in entry["pkgnames"].items():
+                actual = validate_package.srcinfo_spec(parsed, pkgname)
+                self.assertEqual(actual, expected, f"{pkgbase}/{pkgname}")
+
+
 if __name__ == "__main__":
     unittest.main()
