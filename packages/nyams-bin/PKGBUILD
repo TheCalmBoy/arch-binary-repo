@@ -1,18 +1,18 @@
 # Maintainer: TheCalmBoy <89049917+TheCalmBoy@users.noreply.github.com>
 pkgname='nyams-bin'
-pkgver='0.2.0'
+pkgver='0.2.1'
 pkgrel=1
 pkgdesc='Cross-platform media stack manager with first-class Podman support'
 arch=('x86_64')
 url='https://github.com/TheCalmBoy/nyams'
 license=('MIT')
-depends=('glibc' 'gcc-libs' 'podman' 'podman-compose')
+depends=('glibc' 'gcc-libs' 'openssl' 'ca-certificates' 'xdg-utils' 'podman' 'podman-compose')
 provides=('nyams')
 conflicts=('nyams')
-source=('nyams-bin.pkg.tar.zst::https://github.com/TheCalmBoy/nyams/releases/download/v0.2.0/nyams-0.2.0-1-x86_64.pkg.tar.zst')
-# Pinned from the v0.2.0 release SHA256SUMS;
+source=('nyams-bin.pkg.tar.zst::https://github.com/TheCalmBoy/nyams/releases/download/v0.2.1/nyams-0.2.1-1-x86_64.pkg.tar.zst')
+# Pinned from the v0.2.1 release SHA256SUMS;
 # check-upstream-releases refreshes this on version bumps.
-sha256sums=('dec2913e4cb549f8b244f8498d1f66552bba1739c4804ab3514de4cde09fe438')
+sha256sums=('4fcada74741b06a426bc5c239d39045a6285aadecf49f73d883f54c554887e0c')
 noextract=('nyams-bin.pkg.tar.zst')
 options=('!strip' '!debug')
 
