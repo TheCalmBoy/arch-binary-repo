@@ -79,3 +79,36 @@ class GateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PairedRecipeTests(unittest.TestCase):
+    """The exact-pinned omni pair must bump together or not at all."""
+
+    def make_pair(self, root, gateway, gui):
+        for name, (pkgrel, commit) in (("omniroute-rust", gateway),
+                                       ("omniroute-rust-gui", gui)):
+            folder = root / "packages" / name
+            folder.mkdir(parents=True)
+            (folder / "PKGBUILD").write_text(
+                f"pkgver=1.2.3\npkgrel={pkgrel}\n_commit={commit}\n",
+                encoding="utf-8")
+
+    def test_matched_pair_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.make_pair(Path(tmp), (30, "abc123"), (30, "abc123"))
+            self.assertIsNone(build_gate.paired_recipe_mismatch(tmp))
+
+    def test_one_sided_pkgrel_bump_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.make_pair(Path(tmp), (31, "abc123"), (30, "abc123"))
+            self.assertIn("do not match",
+                          build_gate.paired_recipe_mismatch(tmp))
+
+    def test_same_pkgrel_different_commit_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.make_pair(Path(tmp), (30, "abc123"), (30, "def456"))
+            self.assertIn("do not match",
+                          build_gate.paired_recipe_mismatch(tmp))
+
+    def test_shipped_recipes_are_a_matched_pair(self):
+        self.assertIsNone(build_gate.paired_recipe_mismatch())

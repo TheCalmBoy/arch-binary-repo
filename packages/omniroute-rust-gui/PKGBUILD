@@ -1,27 +1,33 @@
 # Maintainer: TheCalmBoy <89049917+TheCalmBoy@users.noreply.github.com>
 pkgname=omniroute-rust-gui
 pkgver=1.2.3
-pkgrel=29
+pkgrel=30
 pkgdesc='OmniRoute desktop shell (Tauri window, tray, gateway supervisor)'
 arch=('x86_64')
 url='https://github.com/TheCalmBoy/omniroute-rust'
 license=('MIT')
 # Direct ELF dependencies listed explicitly, not just the umbrella
-# packages that happen to pull them in today. Note: Arch has no
-# javascriptcoregtk-4.1 package; webkit2gtk-4.1 itself provides
-# libjavascriptcoregtk-4.1.so, so it is not listed separately. Gateway: floor on this
-# repo's omniroute-rust (the in-repo recipe floors on
-# omniroute-rust-bin; a versioned virtual dep either channel
-# satisfies lands later, once both channels provide it), so a
-# gateway downgrade within the same pkgver is not blocked by an
-# exact-pkgrel pin.
+# packages that happen to pull them in today: the binary DT_NEEDEDs
+# libjavascriptcoregtk-4.1.so.0, libgio-2.0.so.0, libgdk-3.so.0 and
+# libgobject-2.0.so.0, so those sonames are declared as soname deps
+# (Arch has no javascriptcoregtk-4.1 package; webkit2gtk-4.1 provides
+# that library). The build's dependency-resolution gate proves every
+# entry resolves in a clean container before publish; never add a
+# soname here by guessing which package provides it.
+# Gateway: exact pin on the matched omniroute-rust build. Gateway and
+# GUI ship as one unit (same pkgver-pkgrel, same source commit; the
+# catalog gate refuses a one-sided bump), and a rollback downgrades
+# both together.
 depends=('webkit2gtk-4.1' 'gtk3' 'glib2' 'cairo'
          'gdk-pixbuf2' 'libayatana-appindicator' 'dbus' 'libsoup3'
-         'gcc-libs' 'glibc' 'hicolor-icon-theme' "omniroute-rust>=$pkgver")
+         'gcc-libs' 'glibc' 'hicolor-icon-theme'
+         'libjavascriptcoregtk-4.1.so=0-64' 'libgio-2.0.so=0-64'
+         'libgdk-3.so=0-64' 'libgobject-2.0.so=0-64'
+         "omniroute-rust=$pkgver-$pkgrel")
 makedepends=('rust' 'cargo' 'git')
 install=omniroute-rust-gui.install
 options=('!lto')
-_commit=9646af693941f1ae0258dcef657f11a87d287318
+_commit=f978e210316a749fe6fc099abec1554fde041941
 source=("omniroute-rust::git+https://github.com/TheCalmBoy/omniroute-rust.git#commit=${_commit}")
 sha256sums=('SKIP')
 
