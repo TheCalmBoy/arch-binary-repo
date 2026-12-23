@@ -7,9 +7,20 @@ post_install() {
 }
 
 post_upgrade() {
-  echo "==> omniroute-rust-gui upgraded. Quit and relaunch the GUI so"
-  echo "    it supervises the gateway with the new shell; restart the"
-  echo "    gateway itself if it was also upgraded."
+  # pacman calls post_upgrade for downgrades too ($1 new, $2 old).
+  if [ "$(vercmp "$1" "$2" 2>/dev/null)" = "-1" ]; then
+    echo "==> omniroute-rust-gui DOWNGRADED from $2 to $1."
+    echo "    Downgrade omniroute-rust to the same version too; the"
+    echo "    GUI exact-pins its gateway build. Gateway data in"
+    echo "    ~/.omniroute-rust may not be readable by the older"
+    echo "    build; restore a pre-downgrade backup if it will not"
+    echo "    start."
+  else
+    echo "==> omniroute-rust-gui upgraded from $2 to $1."
+  fi
+  echo "    Quit and relaunch the GUI so it supervises the gateway"
+  echo "    with the new shell; restart the gateway itself if it was"
+  echo "    also changed."
 }
 
 post_remove() {
