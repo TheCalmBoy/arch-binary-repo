@@ -1,6 +1,6 @@
 pkgbase = nyams-bin
 	pkgdesc = Cross-platform media stack manager with first-class Podman support
-	pkgver = 0.3.1
+	pkgver = 0.3.2
 	pkgrel = 1
 	url = https://github.com/TheCalmBoy/nyams
 	arch = x86_64
@@ -17,7 +17,7 @@ pkgbase = nyams-bin
 	noextract = nyams-bin.pkg.tar.zst
 	options = !strip
 	options = !debug
-	source = nyams-bin.pkg.tar.zst::https://github.com/TheCalmBoy/nyams/releases/download/v0.3.1/nyams-0.3.1-1-x86_64.pkg.tar.zst
+	source = nyams-bin.pkg.tar.zst::https://github.com/TheCalmBoy/nyams/releases/download/v0.3.2/nyams-0.3.2-1-x86_64.pkg.tar.zst
 	sha256sums = c3c8d827c0ee6b476cf19be7fd5a7bfbb52a7277044ed851245127de6d572169
 
 pkgname = nyams-bin
