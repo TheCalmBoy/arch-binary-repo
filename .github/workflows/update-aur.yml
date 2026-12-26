@@ -20,6 +20,13 @@ permissions:
 jobs:
   update:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      pr_number: ${{ steps.pr.outputs.pull-request-number }}
+      pr_url: ${{ steps.pr.outputs.pull-request-url }}
+      pr_operation: ${{ steps.pr.outputs.pull-request-operation }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -42,7 +49,9 @@ jobs:
             python3 scripts/request-ai-package-review.py "$pkgbase" "$REPORT_DIR/$pkgbase.md"
           done < "$CHANGED_PACKAGES"
           python3 - <<'PY'
-          import os, pathlib
+          import importlib.util, os, pathlib, sys
+          spec = importlib.util.spec_from_file_location("package_intake", "scripts/package-intake.py")
+          intake = importlib.util.module_from_spec(spec); sys.modules[spec.name] = intake; spec.loader.exec_module(intake)
           report_dir = pathlib.Path(os.environ['REPORT_DIR'])
           changed = pathlib.Path(os.environ['CHANGED_PACKAGES']).read_text().splitlines()
           body = ["This PR refreshes tracked AUR snapshots deterministically (the fingerprint covers the PKGBUILD, so recipe fixes without a pkgrel bump sync too). The update workflow did not source or execute any PKGBUILD.", "",
@@ -50,12 +59,13 @@ jobs:
           for pkgbase in changed:
               report = report_dir / f"{pkgbase}.md"
               if report.is_file():
-                  body += ["", "---", "", f"# {pkgbase}", "", report.read_text()]
+                  body += ["", "---", "", f"# {pkgbase}", "", intake.sanitize_for_github(report.read_text())]
           if not changed:
               body += ["", "No tracked AUR recipe changes were found in this run."]
           pathlib.Path(os.environ['BODY_PATH']).write_text("\n".join(body) + "\n")
           PY
       - name: Open or update recipe update PR (auto-merges when its build passes)
+        id: pr
         uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
         with:
           branch: automation/aur-recipe-updates
@@ -63,3 +73,31 @@ jobs:
           title: 'Update tracked AUR recipes'
           commit-message: 'chore: update tracked AUR recipes'
           body-path: ${{ runner.temp }}/aur-pr-body.md
+
+  dispatch-build:
+    # Separate job: the sync job runs AUR-parsing and AI-review code, so it
+    # never holds actions:write. Only a created/updated PR gets a build;
+    # dispatching a stale branch could auto-merge an unvalidated PR.
+    needs: update
+    if: >-
+      needs.update.outputs.pr_number != '' &&
+      (needs.update.outputs.pr_operation == 'created' ||
+       needs.update.outputs.pr_operation == 'updated')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      pull-requests: write
+    steps:
+      - name: Start the branch build check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.update.outputs.pr_number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if ! gh workflow run build-publish.yml --repo "$GITHUB_REPOSITORY" \
+              --ref automation/aur-recipe-updates; then
+            gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+              --body "The AUR recipe update PR was refreshed but its branch build check could not be started, so it will not auto-merge. Recovery: run the Build and publish workflow on branch automation/aur-recipe-updates manually. Run: $RUN_URL" || true
+            exit 1
+          fi
+          echo "branch build check started for #$PR_NUMBER"

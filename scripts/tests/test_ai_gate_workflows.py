@@ -52,15 +52,29 @@ class AutoMergeBindingTests(unittest.TestCase):
     def test_merge_is_bound_to_the_built_sha(self):
         self.assertIn("BUILT_SHA: ${{ github.sha }}", self.section)
         self.assertIn('--match-head-commit "$BUILT_SHA"', self.section)
-        self.assertIn("headRefOid", self.section)
+        self.assertIn("scripts/auto-merge-gate.py", self.section)
 
-    def test_author_must_be_the_intake_bot(self):
-        self.assertIn("github-actions[bot]", self.section)
-        self.assertIn("is not the intake bot; not auto-merging", self.section)
+    def test_aur_and_repair_branches_reach_auto_merge(self):
+        self.assertIn("github.ref_name == 'automation/aur-recipe-updates'", self.section)
+        self.assertIn("automation/upstream-recipe-repair-", self.section)
+
+    def test_branch_build_failure_and_publish_verification_comment(self):
+        self.assertIn("notify-branch-build:", self.section)
+        self.assertIn("verify-and-close:", self.section)
+        self.assertIn("scripts/verify-published.py", self.section)
 
     def test_no_human_review_step_is_introduced(self):
         self.assertNotIn("leaving it for review", self.section)
         self.assertIn("no human review", self.section)
+
+
+class AurDispatchTests(unittest.TestCase):
+    def test_dispatch_is_a_separate_job_gated_on_pr_operation(self):
+        workflow = read(".github/workflows/update-aur.yml")
+        self.assertIn("dispatch-build:", workflow)
+        self.assertIn("pr_operation == 'created'", workflow)
+        daily = read(".github/workflows/daily-maintenance.yml")
+        self.assertIn("reconcile-package-issues:", daily)
 
 
 if __name__ == "__main__":
