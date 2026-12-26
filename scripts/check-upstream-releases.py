@@ -430,8 +430,18 @@ def update_package(folder, data):
              "asset_names": sorted(_assets(release))})
 
     asset_name = expand_pattern(data["release_asset"], version, tag, current)
-    checksum_asset = expand_pattern(data["checksum_asset"], version, tag, current)
-    checksum = release_checksum(release, checksum_asset, asset_name)
+    if data.get("checksum_asset"):
+        checksum_asset = expand_pattern(data["checksum_asset"], version, tag, current)
+        checksum = release_checksum(release, checksum_asset, asset_name)
+    else:
+        # No upstream checksum manifest: use the SHA-256 digest GitHub
+        # itself records for the release asset. Same trust anchor as the
+        # download URL, and it keeps tracking alive instead of freezing.
+        checksum_asset = "GitHub asset digest"
+        asset = _assets(release).get(asset_name) or {}
+        digest = asset.get("digest") or ""
+        checksum = digest.removeprefix("sha256:") if re.fullmatch(
+            r"sha256:[0-9a-f]{64}", digest) else None
     if checksum is None:
         return _refuse(
             folder, f"release {tag} lacks {asset_name} or its SHA-256 entry "
