@@ -20,6 +20,10 @@ on:
         description: Optional exact release asset filename override
         type: string
         default: ''
+      skip_aur_reference:
+        description: Generate the deterministic GitHub recipe even if the name exists on AUR
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -269,6 +273,7 @@ jobs:
           INTAKE_AUR_NAME: ${{ needs.authorize.outputs.aur_name }}
           INTAKE_REPO: ${{ needs.authorize.outputs.resolved_repo }}
           INTAKE_ASSET: ${{ needs.authorize.outputs.resolved_asset }}
+          INTAKE_SKIP_AUR_REFERENCE: ${{ inputs.skip_aur_reference && '1' || '' }}
         run: python3 scripts/package-intake.py prepare-github
       - name: Snapshot the deterministic recipe
         env:
