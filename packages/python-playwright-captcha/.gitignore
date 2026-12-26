@@ -1,6 +1,7 @@
 *.tar.gz
 *.pkg.tar.xz
 *.zst
+/*.log
 pkg
 src
 !package.toml
