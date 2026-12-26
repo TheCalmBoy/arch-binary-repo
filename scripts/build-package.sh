@@ -15,13 +15,21 @@ retry() {
   done
 }
 
-retry pacman -Syu --noconfirm --needed base-devel git namcap
+pacman_cache=()
+if [[ -n "${PACMAN_CACHEDIR:-}" ]]; then
+  mkdir -p "$PACMAN_CACHEDIR"
+  pacman_cache=(--cachedir "$PACMAN_CACHEDIR")
+fi
+# Cached packages are still signature-checked by pacman, and cached
+# sources are still checksum-verified by makepkg.
+retry pacman -Syu --noconfirm --needed "${pacman_cache[@]}" base-devel git namcap
 useradd --create-home builder 2>/dev/null || true
 work=$(mktemp -d "/tmp/build-${pkgbase}.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 cp -a "$source_dir/." "$work/"
-mkdir -p "$work/sources"
-chown -R builder:builder "$work"
+srcdest="${SRCDEST_DIR:-$work/sources}"
+mkdir -p "$srcdest"
+chown -R builder:builder "$work" "$srcdest"
 
 dependency_list=$(python - "$work/.SRCINFO" <<'PY'
 import re, sys
@@ -45,9 +53,9 @@ PY
 mapfile -t dependencies <<< "$dependency_list"
 if [[ -z "$dependency_list" ]]; then dependencies=(); fi
 if ((${#dependencies[@]})); then
-  if ! retry pacman -S --noconfirm --needed "${dependencies[@]}"; then
+  if ! retry pacman -S --noconfirm --needed "${pacman_cache[@]}" "${dependencies[@]}"; then
     for dependency in "${dependencies[@]}"; do
-      pacman -S --noconfirm --needed "$dependency" >/dev/null 2>&1 \
+      pacman -S --noconfirm --needed "${pacman_cache[@]}" "$dependency" >/dev/null 2>&1 \
         || echo "::warning::dependency is not available in the configured repositories: $dependency"
     done
   fi
@@ -64,12 +72,12 @@ fi
 build_log="$work/makepkg.log"
 : > "$build_log"
 attempt_build() {
-  if runuser -u builder -- bash -c 'cd "$1" && SRCDEST="$1/sources" makepkg "${@:2}"' _ "$work" "$@"; then
+  if runuser -u builder -- bash -c 'cd "$1" && SRCDEST="$2" makepkg "${@:3}"' _ "$work" "$srcdest" "$@"; then
     return 0
   fi
   if grep -qiE 'failed retrieving|error downloading|could not resolve|connection timed out' "$build_log"; then
     echo "::warning::source download failed; retrying once" >&2
-    runuser -u builder -- bash -c 'cd "$1" && SRCDEST="$1/sources" makepkg "${@:2}"' _ "$work" "$@"
+    runuser -u builder -- bash -c 'cd "$1" && SRCDEST="$2" makepkg "${@:3}"' _ "$work" "$srcdest" "$@"
   fi
   return 1
 }

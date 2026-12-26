@@ -335,6 +335,16 @@ jobs:
             cp -a "$RUNNER_TEMP/deterministic-recipe/." "packages/$PKGBASE/"
             note "The AI patch was rejected (${reason:-validation failed}); the deterministic recipe is used."
           fi
+      - name: Cache pacman packages and sources
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/pacman-pkg
+            .cache/srcdest/${{ needs.authorize.outputs.pkgbase }}
+          key: arch-build-${{ needs.authorize.outputs.pkgbase }}-${{ github.run_id }}
+          restore-keys: |
+            arch-build-${{ needs.authorize.outputs.pkgbase }}-
+            arch-build-
       - name: Build and validate candidate in a secretless Arch container
         env:
           PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
@@ -347,9 +357,13 @@ jobs:
             mkdir -p "$preflight/packages/$PKGBASE" "$preflight/scripts"
             cp -a "packages/$PKGBASE/." "$preflight/packages/$PKGBASE/"
             cp scripts/build-package.sh scripts/validate-package.py "$preflight/scripts/"
+            mkdir -p "$GITHUB_WORKSPACE/.cache/pacman-pkg" "$GITHUB_WORKSPACE/.cache/srcdest/$PKGBASE"
             docker run --rm --pull=always \
               --volume "$preflight:/workspace" --workdir /workspace \
+              --volume "$GITHUB_WORKSPACE/.cache:/cache" \
               --env GITHUB_WORKSPACE=/workspace \
+              --env PACMAN_CACHEDIR=/cache/pacman-pkg \
+              --env SRCDEST_DIR="/cache/srcdest/$PKGBASE" \
               --env SKIP_CHECK="${SKIP_CHECK:-0}" \
               archlinux:base-devel bash scripts/build-package.sh "$PKGBASE" 2>&1 \
               | tee "$RUNNER_TEMP/build-$attempt.log"
