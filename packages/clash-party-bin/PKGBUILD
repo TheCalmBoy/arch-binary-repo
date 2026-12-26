@@ -1,10 +1,10 @@
 pkgname='clash-party-bin'
 pkgver='2.0.6'
 pkgrel=1
-pkgdesc='Candidate package for clash-party-bin'
+pkgdesc='GUI client for the mihomo proxy core'
 arch=('x86_64')
 url='https://clashparty.org'
-license=('unknown')
+license=('GPL-3.0-only')
 depends=('alsa-lib' 'gtk3' 'libnotify' 'nss' 'libxss' 'libxtst' 'xdg-utils' 'at-spi2-core' 'util-linux-libs' 'libsecret' 'wl-clipboard')
 provides=('mihomo-party')
 conflicts=('mihomo-party')
@@ -15,6 +15,8 @@ options=('!strip' '!debug')
 
 package() {
   bsdtar -xf "$srcdir/clash-party-bin.pkg.tar.zst" -C "$pkgdir" --exclude='.PKGINFO' --exclude='.BUILDINFO' --exclude='.MTREE' --exclude='.INSTALL' --exclude='.Changelog'
+  # Upstream payload ships world-writable files; the validate gate rejects them.
+  chmod -R go-w "$pkgdir"
   install -d "$pkgdir/usr/bin"
   ln -sf '/opt/clash-party/mihomo-party' "$pkgdir"/'usr/bin/mihomo-party'
 }

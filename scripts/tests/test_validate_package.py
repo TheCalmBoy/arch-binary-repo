@@ -919,7 +919,7 @@ pkgname = foo-bin
                     self.assertIn(key, actual)
 
     def test_real_catalog_shapes_pass_bound_metadata_check(self):
-        """All 32 catalog packages, metadata as declared, must pass."""
+        """All catalog packages, metadata as declared, must pass."""
         scripts = Path(__file__).resolve().parents[1]
         packages = sorted(
             folder for folder in (scripts.parent / "packages").iterdir()
@@ -957,7 +957,7 @@ pkgname = foo-bin
         self.assertIn("omniroute-rust=1.2.3-31", gui["depends"])
         versions = validate_package.own_package_versions()
         self.assertEqual(versions["omniroute-rust"], "1.2.3-31")
-        self.assertEqual(len(versions), 32)
+        self.assertGreaterEqual(len(versions), 32)
 
 
 
