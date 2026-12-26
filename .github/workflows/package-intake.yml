@@ -8,6 +8,18 @@ on:
     # a missing label once made every job skip silently with no comment.
     # Every other issue is ignored entirely.
     types: [opened, reopened, labeled]
+  workflow_dispatch:
+    # Manual (re)start for an existing request issue: the recovery route
+    # when a label event was missed or the pinned asset went stale.
+    inputs:
+      issue_number:
+        description: Existing package request issue number
+        type: string
+        required: true
+      asset_override:
+        description: Optional exact release asset filename override
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -15,12 +27,13 @@ permissions:
 # Per issue, so a burst of requests (or a stranger flooding form-shaped
 # issues) cannot displace a pending legitimate run into silent cancellation.
 concurrency:
-  group: package-intake-${{ github.event.issue.number }}
+  group: package-intake-${{ github.event.issue.number || inputs.issue_number }}
   cancel-in-progress: false
 
 jobs:
   authorize:
     if: >-
+      github.event_name == 'workflow_dispatch' ||
       (github.event.action == 'labeled' && github.event.label.name == 'add-package') ||
       ((github.event.action == 'opened' || github.event.action == 'reopened') &&
        (contains(github.event.issue.labels.*.name, 'add-package') ||
@@ -30,6 +43,7 @@ jobs:
     permissions:
       contents: read
     outputs:
+      issue_number: ${{ steps.issue.outputs.number }}
       allowed: ${{ steps.permission.outputs.allowed }}
       error: ${{ steps.fields.outputs.error }}
       pkgbase: ${{ steps.fields.outputs.pkgbase }}
@@ -47,11 +61,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ACTION: ${{ github.event.action }}
+          EVENT_NAME: ${{ github.event_name }}
           AUTHOR: ${{ github.event.issue.user.login }}
           SENDER: ${{ github.event.sender.login }}
+          ACTOR: ${{ github.actor }}
         run: |
           actor="$AUTHOR"
-          if [[ "$ACTION" != "opened" ]]; then actor="$SENDER"; fi
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then actor="$ACTOR";
+          elif [[ "$ACTION" != "opened" ]]; then actor="$SENDER"; fi
           allowed=error
           for attempt in 1 2; do
             if permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$actor/permission" --jq '.permission' 2>"$RUNNER_TEMP/permission.err"); then
@@ -68,6 +85,17 @@ jobs:
             sleep 5
           done
           echo "allowed=$allowed" >> "$GITHUB_OUTPUT"
+      - id: issue
+        env:
+          EVENT_ISSUE: ${{ github.event.issue.number }}
+          INPUT_ISSUE: ${{ inputs.issue_number }}
+        run: |
+          number="${EVENT_ISSUE:-$INPUT_ISSUE}"
+          if [[ ! "$number" =~ ^[0-9]+$ ]]; then
+            echo "::error::invalid issue number"
+            exit 1
+          fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: steps.permission.outputs.allowed == 'true'
         with:
@@ -77,7 +105,16 @@ jobs:
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          ISSUE_NUMBER: ${{ steps.issue.outputs.number }}
+          INTAKE_ASSET_OVERRIDE: ${{ inputs.asset_override }}
         run: |
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER" > "$RUNNER_TEMP/issue.json"
+            python3 -c 'import json,os,pathlib; issue=json.loads(pathlib.Path(os.environ["RUNNER_TEMP"],"issue.json").read_text()); pathlib.Path(os.environ["RUNNER_TEMP"],"event.json").write_text(json.dumps({"issue":issue}))'
+            export GITHUB_EVENT_PATH="$RUNNER_TEMP/event.json"
+          fi
           set +e
           python3 scripts/package-intake.py fields 2>"$RUNNER_TEMP/fields.err"
           status=$?
@@ -97,7 +134,7 @@ jobs:
       - name: Explain access requirement
         env:
           GH_TOKEN: ${{ github.token }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_NUMBER: ${{ needs.authorize.outputs.issue_number }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" \
@@ -118,7 +155,7 @@ jobs:
       - name: Comment the failure and how to retry
         env:
           GH_TOKEN: ${{ github.token }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_NUMBER: ${{ needs.authorize.outputs.issue_number }}
           ALLOWED: ${{ needs.authorize.outputs.allowed }}
           ERROR: ${{ needs.authorize.outputs.error }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -150,7 +187,7 @@ jobs:
       - name: Comment, and close when already published
         env:
           GH_TOKEN: ${{ github.token }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_NUMBER: ${{ needs.authorize.outputs.issue_number }}
           PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
           REPO_BASE_URL: ${{ vars.REPO_BASE_URL || format('https://github.com/{0}/releases/download/{1}', github.repository, vars.REPO_RELEASE_TAG || 'repository') }}
         run: |
@@ -183,7 +220,7 @@ jobs:
       - name: Announce the resolved source on the issue
         env:
           GH_TOKEN: ${{ github.token }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_NUMBER: ${{ needs.authorize.outputs.issue_number }}
           PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
           SOURCE_TYPE: ${{ needs.authorize.outputs.source_type }}
           AUR_NAME: ${{ needs.authorize.outputs.aur_name }}
@@ -238,7 +275,7 @@ jobs:
           AI_ROUTER_AUTH: ${{ secrets.AI_ROUTER_AUTH }}
           AI_ROUTER_URL: ${{ vars.AI_ROUTER_URL }}
           PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_NUMBER: ${{ needs.authorize.outputs.issue_number }}
           REPORT_PATH: ${{ runner.temp }}/ai-review.md
           INTAKE_NOTE_PATH: ${{ runner.temp }}/intake-note.txt
         run: |
@@ -251,7 +288,7 @@ jobs:
           AI_ROUTER_AUTH: ${{ secrets.AI_ROUTER_AUTH }}
           AI_ROUTER_URL: ${{ vars.AI_ROUTER_URL }}
           PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_NUMBER: ${{ needs.authorize.outputs.issue_number }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           EVIDENCE_PATH: ${{ runner.temp }}/package-intake-evidence.json
@@ -359,7 +396,7 @@ jobs:
         env:
           SOURCE_TYPE: ${{ needs.authorize.outputs.source_type }}
           PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_NUMBER: ${{ needs.authorize.outputs.issue_number }}
           REVIEW_PATH: ${{ runner.temp }}/ai-review.md
           NOTE_PATH: ${{ runner.temp }}/intake-note.txt
           EVIDENCE_PATH: ${{ runner.temp }}/package-intake-evidence.json
@@ -406,7 +443,7 @@ jobs:
         uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
         with:
           token: ${{ github.token }}
-          branch: package-intake/issue-${{ github.event.issue.number }}
+          branch: package-intake/issue-${{ needs.authorize.outputs.issue_number }}
           delete-branch: false
           title: 'Add package ${{ needs.authorize.outputs.pkgbase }}'
           commit-message: 'feat: add package ${{ needs.authorize.outputs.pkgbase }}'
@@ -416,7 +453,7 @@ jobs:
         if: steps.pr.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_NUMBER: ${{ needs.authorize.outputs.issue_number }}
           PR_NUMBER: ${{ steps.pr.outputs.pull-request-number }}
           PR_URL: ${{ steps.pr.outputs.pull-request-url }}
           PR_OPERATION: ${{ steps.pr.outputs.pull-request-operation }}
@@ -438,7 +475,7 @@ jobs:
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
-          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_NUMBER: ${{ needs.authorize.outputs.issue_number }}
           PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
           JOB_STATUS: ${{ job.status }}
           PR_URL: ${{ steps.pr.outputs.pull-request-url }}

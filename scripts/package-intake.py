@@ -797,6 +797,8 @@ def main():
                            ("INTAKE_ASSET", "release_asset")):
         if os.environ.get(env_key):
             request[field] = os.environ[env_key]
+    if os.environ.get("INTAKE_ASSET_OVERRIDE"):
+        request["release_asset"] = os.environ["INTAKE_ASSET_OVERRIDE"]
     if request["source_type"] in {"aur", "github"}:
         request["source_type"] = "AUR package" if request["source_type"] == "aur" else "GitHub release asset"
     pkgbase = os.environ.get("INTAKE_PKGBASE") or request["pkgbase"]

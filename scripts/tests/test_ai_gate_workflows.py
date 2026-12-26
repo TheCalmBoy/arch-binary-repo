@@ -29,7 +29,7 @@ class IntakeLabelGateTests(unittest.TestCase):
         workflow = read(".github/workflows/package-intake.yml")
         self.assertIn("notify-authorize-failure:", workflow)
         self.assertIn("already-in-repo:", workflow)
-        self.assertIn("group: package-intake-${{ github.event.issue.number }}", workflow)
+        self.assertIn("group: package-intake-${{ github.event.issue.number || inputs.issue_number }}", workflow)
 
     def test_template_applies_the_label_and_only_requires_a_name(self):
         template = read(".github/ISSUE_TEMPLATE/add-package.yml")
@@ -37,6 +37,12 @@ class IntakeLabelGateTests(unittest.TestCase):
         self.assertIn("- Figure it out", template)
         # Exactly one required field: the package name.
         self.assertEqual(template.count("required: true"), 1)
+
+    def test_manual_dispatch_can_restart_an_existing_request(self):
+        workflow = read(".github/workflows/package-intake.yml")
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertIn("asset_override:", workflow)
+        self.assertIn("needs.authorize.outputs.issue_number", workflow)
 
     def test_llm_is_fallback_only_via_deterministic_payload_command(self):
         workflow = read(".github/workflows/package-intake.yml")
