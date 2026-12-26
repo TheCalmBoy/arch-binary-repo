@@ -34,7 +34,7 @@ ACQUISITIONS = {"upstream-binary", "aur-recipe", "aur-binary", "aur-source", "gi
 BUILD_METHODS = {"upstream_binary", "source_build"}
 SOURCE_ORIGINS = {"github_release", "aur", "git", "local", "unknown"}
 VERSION_FORMATS = {"v-strip", "v-dash-to-dot"}
-UPDATER_FIELDS = ("github_repo", "release_asset", "release_version_format", "checksum_asset", "srcinfo_source")
+UPDATER_FIELDS = ("github_repo", "release_asset", "release_version_format", "srcinfo_source")
 ASSIGNMENT = re.compile(r"(?m)^([A-Za-z_][A-Za-z0-9_]*)=([^\s#]+)")
 RATIONALE_VERSION = re.compile(r"(?i)\bversion[: ]+v?([0-9][0-9A-Za-z.+-]*)")
 

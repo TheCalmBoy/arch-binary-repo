@@ -1119,7 +1119,7 @@ def main():
         if archive_path.parent != Path(temporary):
             raise SystemExit("resolved asset name escapes the intake directory")
         checksum = hash_asset(asset["browser_download_url"], int(asset["size"]), archive_path)
-        if re.search(r"\.pkg\.tar\.(?:zst|xz|gz|bz2)$", asset_name):
+        if re.search(r"(?:\.pkg\.tar\.(?:zst|xz|gz|bz2)|\.pacman)$", asset_name):
             try:
                 archive_evidence = inspect_arch_package(archive_path)
             except (OSError, ValueError, subprocess.SubprocessError, TimeoutError) as error:
@@ -1175,7 +1175,15 @@ def main():
     source = f"{source_name}::{asset['browser_download_url']}"
     metadata = [f'pkgbase = {json.dumps(pkgbase)}', 'source = "custom"', 'acquisition = "upstream-binary"',
                 'build_method = "upstream_binary"', 'source_origin = "github_release"']
-    if checksum_asset:
+    # Tracking needs a checksum source for future releases: an upstream
+    # manifest when one matched, otherwise the digest GitHub records for
+    # the asset (cross-checked against the downloaded bytes here).
+    api_digest = (asset.get("digest") or "").removeprefix("sha256:")
+    if not checksum_asset and api_digest and api_digest != checksum:
+        raise SystemExit(
+            f"GitHub asset digest for {asset_name} does not match the "
+            "downloaded bytes; refusing to package a mismatching download")
+    if checksum_asset or api_digest:
         asset_pattern = asset_name.replace(tag, "{tag}") if tag in asset_name else asset_name.replace(version, "{pkgver}") if version in asset_name else None
         source_pattern = asset["browser_download_url"].replace(tag, "{tag}") if tag in asset["browser_download_url"] else asset["browser_download_url"].replace(version, "{pkgver}") if version in asset["browser_download_url"] else None
         if asset_pattern and source_pattern and tag.startswith("v"):
@@ -1183,9 +1191,11 @@ def main():
                 f'github_repo = {json.dumps(repo)}',
                 f'release_version_format = {json.dumps(version_format)}',
                 f'release_asset = {json.dumps(asset_pattern)}',
-                f'checksum_asset = {json.dumps(checksum_asset)}',
-                f'srcinfo_source = {json.dumps(source_name + "::" + source_pattern)}',
             ])
+            if checksum_asset:
+                metadata.append(f'checksum_asset = {json.dumps(checksum_asset)}')
+            metadata.append(
+                f'srcinfo_source = {json.dumps(source_name + "::" + source_pattern)}')
     (destination / "package.toml").write_text("\n".join(metadata) + "\n", encoding="utf-8")
     launcher = launcher_for(archive_evidence, deb_evidence, elf_evidence, pkgbase)
     if not aur_reference:
@@ -1227,7 +1237,7 @@ def main():
             "request_purpose": wrap_untrusted("request_purpose", request["purpose"], 2000),
             "request_notes": wrap_untrusted("request_notes", request["notes"], 2000),
         },
-        "release_checksum_manifest": checksum_asset or "none found; automatic updates stay disabled",
+        "release_checksum_manifest": checksum_asset or "GitHub asset digest",
         "aur_recipe_reference_imported": aur_reference,
         "arch_package_evidence": archive_evidence,
         "deb_package_evidence": deb_evidence,

@@ -45,8 +45,9 @@ STRING_KEYS = frozenset({
 BOOL_KEYS = frozenset({"include_prereleases", "updater_opt_out"})
 REQUIRED_KEYS = ("pkgbase", "source", "acquisition", "build_method",
                  "source_origin")
-RELEASE_KEYS = ("release_version_format", "release_asset",
-                "checksum_asset", "srcinfo_source")
+# checksum_asset is optional: absent means the checker uses the SHA-256
+# digest GitHub records for the release asset.
+RELEASE_KEYS = ("release_version_format", "release_asset", "srcinfo_source")
 UPDATER_KEYS = ("updater_release_asset", "updater_release_version_format",
                 "updater_checksum_asset", "updater_srcinfo_source")
 VERSION_FORMATS = frozenset({"v-strip", "v-dash-to-dot"})
