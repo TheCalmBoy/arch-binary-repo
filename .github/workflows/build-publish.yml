@@ -440,7 +440,8 @@ jobs:
           }
           if [[ -n "$ISSUE_NUMBER" && ! "$ISSUE_NUMBER" =~ ^[0-9]+$ ]] || \
              [[ -n "$PR_NUMBER" && ! "$PR_NUMBER" =~ ^[0-9]+$ ]] || \
-             [[ ! "$PKGBASE" =~ ^[A-Za-z0-9][A-Za-z0-9@._+-]*$ ]]; then
+             [[ -n "$PKGBASE" && ! "$PKGBASE" =~ ^[A-Za-z0-9][A-Za-z0-9@._+-]*$ ]] || \
+             [[ -z "$PKGBASE" && -n "$ISSUE_NUMBER" ]]; then
             comment_all "Publish verification could not run: the issue/PR/package inputs were not valid. Run: $RUN_URL"
             exit 1
           fi
@@ -448,6 +449,16 @@ jobs:
           for result in "$CATALOG_RESULT" "$BUILD_RESULT" "$PUBLISH_RESULT"; do
             if [[ "$result" == "failure" || "$result" == "cancelled" ]]; then failed=true; fi
           done
+          if [[ -z "$PKGBASE" ]]; then
+            # Multi-package PR (AUR refresh): no single pkgbase to verify,
+            # report the publish outcome itself.
+            if [[ "$failed" == "true" ]]; then
+              comment_all "Publishing failed (catalog: $CATALOG_RESULT, build: $BUILD_RESULT, publish: $PUBLISH_RESULT). Run: $RUN_URL"
+              exit 1
+            fi
+            comment_all "Published and deployed successfully (catalog: $CATALOG_RESULT, build: $BUILD_RESULT, publish: $PUBLISH_RESULT). Run: $RUN_URL"
+            exit 0
+          fi
           version=""
           attempts=1
           if [[ "$failed" != "true" ]]; then attempts=20; fi
