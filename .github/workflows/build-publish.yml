@@ -97,7 +97,7 @@ jobs:
           path: |
             .cache/pacman-pkg
             .cache/srcdest/${{ matrix.pkgbase }}
-          key: arch-build-${{ matrix.pkgbase }}-${{ hashFiles(format('packages/{0}/.SRCINFO', matrix.pkgbase)) }}-${{ github.run_id }}
+          key: arch-build-${{ matrix.pkgbase }}-${{ hashFiles(format('packages/{0}/.SRCINFO', matrix.pkgbase)) }}
           restore-keys: |
             arch-build-${{ matrix.pkgbase }}-
             arch-build-

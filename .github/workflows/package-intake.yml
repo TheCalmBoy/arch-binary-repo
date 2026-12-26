@@ -341,7 +341,7 @@ jobs:
           path: |
             .cache/pacman-pkg
             .cache/srcdest/${{ needs.authorize.outputs.pkgbase }}
-          key: arch-build-${{ needs.authorize.outputs.pkgbase }}-${{ github.run_id }}
+          key: arch-build-${{ needs.authorize.outputs.pkgbase }}
           restore-keys: |
             arch-build-${{ needs.authorize.outputs.pkgbase }}-
             arch-build-
