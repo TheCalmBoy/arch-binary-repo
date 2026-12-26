@@ -90,6 +90,17 @@ jobs:
         env:
           PKGBASE: ${{ matrix.pkgbase }}
         run: mkdir -p artifacts/skipped && touch "artifacts/skipped/$PKGBASE.txt"
+      - name: Cache pacman packages and sources
+        if: steps.decision.outputs.skip != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/pacman-pkg
+            .cache/srcdest/${{ matrix.pkgbase }}
+          key: arch-build-${{ matrix.pkgbase }}-${{ hashFiles(format('packages/{0}/.SRCINFO', matrix.pkgbase)) }}-${{ github.run_id }}
+          restore-keys: |
+            arch-build-${{ matrix.pkgbase }}-
+            arch-build-
       - name: Build and validate package
         if: steps.decision.outputs.skip != 'true'
         env:
@@ -97,7 +108,9 @@ jobs:
         run: |
           mkdir -p build-logs
           set -o pipefail
-          bash scripts/build-package.sh "$PKGBASE" 2>&1 | tee "build-logs/$PKGBASE.log"
+          PACMAN_CACHEDIR="$GITHUB_WORKSPACE/.cache/pacman-pkg" \
+          SRCDEST_DIR="$GITHUB_WORKSPACE/.cache/srcdest/$PKGBASE" \
+            bash scripts/build-package.sh "$PKGBASE" 2>&1 | tee "build-logs/$PKGBASE.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
