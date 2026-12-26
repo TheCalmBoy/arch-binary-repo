@@ -39,8 +39,19 @@ def classify_diff(files):
             reasons.append(f"adds or changes an install scriptlet: {name}")
         patch = entry.get("patch") or ""
         added_hosts, removed_hosts = set(), set()
+        parts = name.split("/")
+        pkgbase = parts[1] if len(parts) > 2 and parts[0] == "packages" else ""
         for line in patch.splitlines():
             if DENY_FIELD.match(line):
+                # A new -bin repack providing/conflicting its own base
+                # name is the standard naming pattern, derived from the
+                # upstream package metadata; anything else still holds.
+                if entry.get("status") == "added" and pkgbase.endswith("-bin"):
+                    field = re.match(r"^[+-]\s*(provides|conflicts)\s*=", line)
+                    names = re.findall(r"[A-Za-z0-9][A-Za-z0-9@._+-]*", line.split("=", 1)[1])
+                    if field and names and all(
+                            n in {pkgbase, pkgbase[:-4]} for n in names):
+                        continue
                 reasons.append(
                     f"changes install/provides/conflicts/replaces/backup in {name}")
             if SOURCE_LINE.match(line):
