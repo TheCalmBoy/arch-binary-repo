@@ -65,6 +65,16 @@ class ApplyTests(unittest.TestCase):
         self.assertIn("makedepends=('python-setuptools')", (self.folder / "PKGBUILD").read_text(encoding="utf-8"))
         self.assertIn("\tmakedepends = python-setuptools", (self.folder / ".SRCINFO").read_text(encoding="utf-8"))
 
+    def test_a_pytest_ignore_repair_edits_only_the_pkgbuild(self):
+        (self.folder / "PKGBUILD").write_text(
+            PKGBUILD + "\ncheck() {\n  local pytest_options=(\n    -vv\n  )\n"
+            "  python -m pytest \"${pytest_options[@]}\" tests\n}\n", encoding="utf-8")
+        repairs.record(self.folder, "pytest-ignore", "test_benchmarks.py")
+        self.assertEqual(repairs.apply(self.folder), ["pytest-ignore:test_benchmarks.py"])
+        self.assertIn("--ignore=tests/test_benchmarks.py",
+                      (self.folder / "PKGBUILD").read_text(encoding="utf-8"))
+        self.assertEqual(repairs.apply(self.folder), [])
+
     def test_applying_twice_changes_nothing(self):
         repairs.record(self.folder, "option", "!lto")
         repairs.apply(self.folder)

@@ -7,11 +7,21 @@ on:
       - 'scripts/**'
       - '.github/workflows/test-python.yml'
       - '.github/workflows/package-intake.yml'
+      - '.github/workflows/build-publish.yml'
+      - '.github/workflows/update-aur.yml'
+      - '.github/workflows/daily-maintenance.yml'
+      - '.github/workflows/check-upstream-releases.yml'
+      - '.github/ISSUE_TEMPLATE/add-package.yml'
   pull_request:
     paths:
       - 'scripts/**'
       - '.github/workflows/test-python.yml'
       - '.github/workflows/package-intake.yml'
+      - '.github/workflows/build-publish.yml'
+      - '.github/workflows/update-aur.yml'
+      - '.github/workflows/daily-maintenance.yml'
+      - '.github/workflows/check-upstream-releases.yml'
+      - '.github/ISSUE_TEMPLATE/add-package.yml'
   workflow_dispatch:
 
 permissions:

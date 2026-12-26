@@ -1,0 +1,8 @@
+# Repairs this repository applies on top of the upstream recipe.
+# Re-applied automatically whenever an AUR refresh replaces the recipe.
+# Remove an entry once upstream carries the same change.
+
+[[repair]]
+kind = "pytest-ignore"
+value = "test_benchmarks.py"
+reason = "the benchmark test imports uuid_extensions, which no Arch or AUR package provides; ignoring that one file keeps the real tests running"

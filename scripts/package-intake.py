@@ -24,7 +24,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = re.compile(r"^[A-Za-z0-9@._+-]{1,64}$")
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._+-]{0,63}$")
 REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 MAX_ASSET_BYTES = 512 * 1024 * 1024
 
@@ -44,6 +44,21 @@ def sanitize_untrusted(value, limit=6000):
     text = re.sub(r"(?im)^\s*(system|developer|trusted_evidence|deterministic_gate)\s*:",
                   r"\1 (quoted):", text)
     return text[:limit] + ("\n[truncated]" if len(text) > limit else "")
+
+
+def sanitize_for_github(value, limit=6000):
+    """Make untrusted text safe to embed in a PR body or issue comment.
+
+    AI reports, upstream notes and resolver errors are data, not GitHub
+    commands: closing keywords must not close arbitrary issues on merge,
+    @mentions must not ping people, and code fences must not break out.
+    """
+    text = sanitize_untrusted(value, limit)
+    zwsp = chr(0x200b)
+    text = re.sub(r"(?i)\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s+(#[0-9]+)",
+                  lambda m: f"{m.group(1)} {zwsp}{m.group(3)}", text)
+    text = text.replace("@", "@" + zwsp).replace("```", "`" + zwsp + "``")
+    return text
 
 
 def wrap_untrusted(label, value, limit=6000):
@@ -151,7 +166,8 @@ def fields():
     if not event_path:
         raise SystemExit("GITHUB_EVENT_PATH is not set; this command runs inside the issue workflow")
     event = json.loads(Path(event_path).read_text(encoding="utf-8"))
-    body, result, current, lines = event.get("issue", {}).get("body", ""), {}, None, []
+    body = event.get("issue", {}).get("body") or ""
+    result, current, lines = {}, None, []
     for line in body.splitlines():
         if line.startswith("### "):
             if current:
@@ -164,7 +180,8 @@ def fields():
     bare = ""
     if not result.get("package name"):
         first = next((line.strip() for line in body.splitlines() if line.strip()), "")
-        bare = first or str(event.get("issue", {}).get("title", "")).strip()
+        bare = first or str(event.get("issue", {}).get("title", "") or "").strip()
+        bare = re.sub(r"(?i)^add package:\s*", "", bare).strip()
     values = {
         "pkgbase": result.get("package name", "") or bare,
         "source_type": result.get("source type", ""),
@@ -174,7 +191,14 @@ def fields():
         "purpose": result.get("what should the package install?", ""),
         "notes": result.get("extra packaging notes", ""),
     }
-    return {key: "" if value in {"_No response_", "N/A"} else value for key, value in values.items()}
+    values = {key: "" if value in {"_No response_", "N/A"} else value
+              for key, value in values.items()}
+    if values["source_type"] == "Figure it out":
+        values["source_type"] = ""
+    # A form title left as "Add package: foo" with the name only in the
+    # title still names the package.
+    values["pkgbase"] = re.sub(r"(?i)^add package:\s*", "", values["pkgbase"]).strip()
+    return values
 
 
 def output(values):
@@ -749,8 +773,12 @@ def inspect_payload_elves(archive_path, asset_size, deb_evidence=None, limit=256
 def resolve_request(pkgbase):
     """Resolve a name-only request through the standalone resolver."""
     module = load_script_module("resolve_package", "resolve-package.py")
-    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     return module.resolve(pkgbase, token=token)
+
+
+def _resolver_module():
+    return load_script_module("resolve_package", "resolve-package.py")
 
 
 def main():
@@ -760,11 +788,40 @@ def main():
         router_payload_command()
         return
     request = fields()
-    pkgbase = request["pkgbase"]
-    if not NAME.fullmatch(pkgbase):
-        raise SystemExit("invalid package name")
+    # The authorize job already resolved the request and announced the
+    # choice on the issue; prepare-github must build that exact choice,
+    # not re-resolve and possibly pick a different source.
+    for env_key, field in (("INTAKE_SOURCE_TYPE", "source_type"),
+                           ("INTAKE_AUR_NAME", "aur_name"),
+                           ("INTAKE_REPO", "github_repo"),
+                           ("INTAKE_ASSET", "release_asset")):
+        if os.environ.get(env_key):
+            request[field] = os.environ[env_key]
+    if request["source_type"] in {"aur", "github"}:
+        request["source_type"] = "AUR package" if request["source_type"] == "aur" else "GitHub release asset"
+    pkgbase = os.environ.get("INTAKE_PKGBASE") or request["pkgbase"]
+    resolution_reason = ""
+    # Hint precedence: an explicitly filled hint is the requester overriding
+    # the automatic choice, so it wins over name search.
     if not request["source_type"]:
-        resolution = resolve_request(pkgbase)
+        if request["github_repo"]:
+            request["source_type"] = "GitHub release asset"
+            if not pkgbase.endswith("-bin"):
+                pkgbase = _resolver_module().normalise(pkgbase) + "-bin"
+            resolution_reason = f"repository hint {request['github_repo']} given in the request"
+        elif request["aur_name"]:
+            request["source_type"] = "AUR package"
+            pkgbase = request["aur_name"]
+            resolution_reason = f"AUR hint {request['aur_name']} given in the request"
+    if not request["source_type"]:
+        # Name-only: normalise human names ("pulse download manager") and
+        # drop a trailing -bin for the search, then let the resolver choose.
+        query = _resolver_module().normalise(pkgbase)
+        if query.endswith("-bin"):
+            query = query[:-4]
+        if not query:
+            raise SystemExit("invalid package name")
+        resolution = resolve_request(query)
         kind = resolution.get("source_type")
         if kind == "aur":
             pkgbase = resolution["pkgbase"]
@@ -773,20 +830,24 @@ def main():
             pkgbase = resolution["pkgbase"]
             request.update({"source_type": "GitHub release asset",
                             "github_repo": resolution.get("github_repo", ""),
-                            "release_asset": resolution.get("asset_name", "")})
+                            "release_asset": request["release_asset"] or resolution.get("asset_name", "")})
         else:
             raise SystemExit(f"no source found for {pkgbase!r}: {resolution.get('reason', '')}")
-        print(f"resolved {pkgbase}: {resolution.get('reason', '')}", file=sys.stderr)
-        if not NAME.fullmatch(pkgbase):
-            raise SystemExit("the resolver produced an invalid package name")
+        resolution_reason = resolution.get("reason", "")
+        print(f"resolved {pkgbase}: {resolution_reason}", file=sys.stderr)
+    if not NAME.fullmatch(pkgbase):
+        raise SystemExit("invalid package name")
+    existing = "true" if (ROOT / "packages" / pkgbase).is_dir() else "false"
     if request["source_type"] == "AUR package":
         aur = request["aur_name"] or pkgbase
         if not NAME.fullmatch(aur) or aur != pkgbase:
             raise SystemExit("for AUR intake, package name must equal the AUR package name")
-        output({"pkgbase": pkgbase, "source_type": "aur", "aur_name": aur})
+        output({"pkgbase": pkgbase, "source_type": "aur", "aur_name": aur,
+                "resolved_repo": "", "resolved_asset": "",
+                "resolution_reason": resolution_reason, "existing": existing})
         return
     if request["source_type"] != "GitHub release asset":
-        raise SystemExit("choose AUR package or GitHub release asset")
+        raise SystemExit("choose AUR package or GitHub release asset, or leave the source on Figure it out")
     if not pkgbase.endswith("-bin"):
         raise SystemExit("package name must end in -bin for an upstream binary release. " + NAMING_RULE)
     repo, asset_name = request["github_repo"], request["release_asset"]
@@ -795,17 +856,24 @@ def main():
     if asset_name and not re.fullmatch(r"[A-Za-z0-9._+-]{1,200}", asset_name):
         raise SystemExit("give a bare asset filename, or leave it blank to let the pipeline choose")
     if not repo or not asset_name:
-        resolution = resolve_request(pkgbase)
-        repo, asset_name = resolution.get("github_repo", ""), resolution.get("asset_name", "")
-        if not repo or not asset_name:
-            raise SystemExit(
-                "could not resolve a GitHub release for this name: "
-                f"{resolution.get('reason') or 'no candidate found'}")
-        output({"pkgbase": pkgbase, "source_type": "github", "aur_name": "",
-                "resolved_repo": repo, "resolved_asset": asset_name,
-                "resolution_reason": resolution.get("reason", "")})
-    else:
-        output({"pkgbase": pkgbase, "source_type": "github", "aur_name": ""})
+        if repo:
+            candidate = _resolver_module().candidate_for_repo(
+                repo, token=os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
+            if not candidate:
+                raise SystemExit(f"no usable GitHub release asset found in {repo}")
+            asset_name = asset_name or candidate["asset_name"]
+            resolution_reason = resolution_reason or candidate.get("reason", "")
+        else:
+            resolution = resolve_request(pkgbase[:-4])
+            repo, asset_name = resolution.get("github_repo", ""), asset_name or resolution.get("asset_name", "")
+            resolution_reason = resolution_reason or resolution.get("reason", "")
+            if not repo or not asset_name:
+                raise SystemExit(
+                    "could not resolve a GitHub release for this name: "
+                    f"{resolution.get('reason') or 'no candidate found'}")
+    output({"pkgbase": pkgbase, "source_type": "github", "aur_name": "",
+            "resolved_repo": repo, "resolved_asset": asset_name,
+            "resolution_reason": resolution_reason, "existing": existing})
     if sys.argv[1] == "fields":
         return
     destination = ROOT / "packages" / pkgbase

@@ -71,5 +71,24 @@ class NormaliseTests(unittest.TestCase):
         self.assertEqual(resolver.normalise("  "), "")
 
 
+class ResolveTests(unittest.TestCase):
+    def test_a_bin_suffix_is_stripped_for_the_search(self):
+        seen = {}
+        original_aur, original_github = resolver.aur_candidates, resolver.github_candidate
+        def fake_aur(name, token=None):
+            seen["aur"] = name
+            return []
+        def fake_github(name, token=None):
+            seen["github"] = name
+            return github("x.tar.gz", 2)
+        resolver.aur_candidates, resolver.github_candidate = fake_aur, fake_github
+        try:
+            result = resolver.resolve("Squirreldisk-bin")
+        finally:
+            resolver.aur_candidates, resolver.github_candidate = original_aur, original_github
+        self.assertEqual(seen, {"aur": "squirreldisk", "github": "squirreldisk"})
+        self.assertEqual(result["source_type"], "github")
+
+
 if __name__ == "__main__":
     unittest.main()

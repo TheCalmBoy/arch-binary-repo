@@ -72,3 +72,25 @@ def add_srcinfo_option(srcinfo, option):
     if not match:
         raise ValueError(".SRCINFO has no arch field to anchor options")
     return srcinfo[: match.end()] + "\n" + field + srcinfo[match.end() :], True
+
+
+def add_pytest_ignore(pkgbuild, test_file):
+    """Ignore one test file in check(): its imports are not packaged.
+
+    Benchmark/comparison tests often import a rival library that no Arch
+    or AUR package provides; ignoring that one file keeps the real test
+    suite running instead of disabling check() entirely.
+    """
+    flag = f"--ignore=tests/{test_file}"
+    if flag in pkgbuild:
+        return pkgbuild, False
+    match = re.search(r"(?m)^(\s*)(?:local\s+)?pytest_options=\(\n", pkgbuild)
+    if match:
+        indent = match.group(1) + "  "
+        insertion = f"{indent}{flag}\n"
+        return pkgbuild[:match.end()] + insertion + pkgbuild[match.end():], True
+    match = re.search(r"(?m)^(.*\bpytest\b.*)$", pkgbuild)
+    if match and "check()" in pkgbuild[:match.start()]:
+        line = match.group(1)
+        return pkgbuild[:match.start()] + line + f" {flag}" + pkgbuild[match.end():], True
+    raise ValueError("PKGBUILD has no pytest invocation to add an ignore flag to")

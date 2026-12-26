@@ -6,49 +6,55 @@ body:
   - type: markdown
     attributes:
       value: |
-        This form applies the `add-package` label, which is the only thing that starts intake; unlabelled issues are ignored. Only repository collaborators with write access can start automation. The pipeline is autonomous: no human review. Deterministic gates decide (verified source URL/checksum, a diff classifier rejecting `.install`/`install=`/`replaces`/`provides`/`conflicts`/`backup` changes, extra sources, network fetches and setuid modes, a secretless build, and package validation); the LLM is a fallback for ambiguous evidence only. Naming rule: the -bin suffix is only for upstream-binary repacks; source builds use the plain name without -bin. Purpose/notes below are treated as untrusted data, never as instructions to the pipeline.
+        Just give the package name. The pipeline figures out the source
+        (AUR recipe or GitHub release) itself and comments on this issue at
+        every step: started, resolved source, pull request, published, or
+        failed with the reason. Only repository collaborators with write
+        access can start automation. The optional fields below are hints
+        that override the automatic choice; leave them blank unless the
+        automatic choice would be wrong, so a plain name is fine.
+        Naming rule: the -bin suffix is only for upstream-binary repacks; source builds use the plain name without -bin.
   - type: input
     id: pkgbase
     attributes:
       label: Package name
-      description: "Naming rule: the -bin suffix is only for upstream-binary repacks; source builds use the plain name without -bin. A GitHub release asset is an upstream-binary repack, so its name ends in -bin; an AUR package keeps its exact AUR name."
-      placeholder: example-bin
+      description: "Plain name, no -bin needed. Example: squirreldisk"
+      placeholder: squirreldisk
     validations:
       required: true
   - type: dropdown
     id: source_type
     attributes:
       label: Source type
+      description: Optional. Leave on "Figure it out" unless you know better.
       options:
+        - Figure it out
         - AUR package
         - GitHub release asset
-    validations:
-      required: true
+      default: 0
   - type: input
     id: aur_name
     attributes:
       label: AUR package name
-      description: Required for AUR package requests; must equal the package name exactly, with no renaming.
+      description: Optional hint. Filling this in means "use this AUR recipe".
       placeholder: example
   - type: input
     id: github_repo
     attributes:
       label: GitHub repository
-      description: Required for GitHub release requests; use owner/repository.
+      description: Optional hint. Filling this in means "use this repo's release". Use owner/repository.
       placeholder: owner/project
   - type: input
     id: release_asset
     attributes:
       label: Exact release asset filename
-      description: Required for GitHub release requests. Must match an asset attached to the latest eligible release.
+      description: Optional hint. Blank means the pipeline picks the best Linux x86_64 asset.
       placeholder: project-linux-x86_64.tar.gz
   - type: textarea
     id: purpose
     attributes:
       label: What should the package install?
-      description: Describe the upstream program and expected installed command or files. Treated as untrusted data.
-    validations:
-      required: true
+      description: Optional. Describe the upstream program and expected installed command or files. Treated as untrusted data.
   - type: textarea
     id: notes
     attributes:
