@@ -80,7 +80,17 @@ def main():
     except Exception as error:
         print(f"could not read live repository status: {error}", file=sys.stderr)
         return 2
-    issues = _api("GET", f"/repos/{repo}/issues?state=open&labels=add-package&per_page=100", token)
+    numbers = [n.strip() for n in os.environ.get("ISSUE_NUMBERS", "").split(",") if n.strip()]
+    if numbers:
+        # Explicit list: backlog cleanup for requests that predate the
+        # add-package label. Same live verification before closing.
+        if not all(n.isdigit() for n in numbers):
+            print("ISSUE_NUMBERS must be comma-separated issue numbers", file=sys.stderr)
+            return 2
+        issues = [_api("GET", f"/repos/{repo}/issues/{n}", token) for n in numbers]
+        issues = [issue for issue in issues if issue.get("state") == "open"]
+    else:
+        issues = _api("GET", f"/repos/{repo}/issues?state=open&labels=add-package&per_page=100", token)
     closed = 0
     for issue in issues or []:
         if "pull_request" in issue:
