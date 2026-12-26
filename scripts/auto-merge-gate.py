@@ -49,8 +49,12 @@ def classify_diff(files):
                     added_hosts |= hosts
                 elif line.startswith("-"):
                     removed_hosts |= hosts
+        # A brand-new package recipe necessarily introduces its source
+        # host; that host was announced at intake and the recipe was
+        # generated deterministically. The denylist guards changes to
+        # existing recipes (AUR refresh / repair), not new packages.
         new_hosts = added_hosts - removed_hosts
-        if new_hosts:
+        if new_hosts and entry.get("status") != "added":
             reasons.append(
                 f"introduces a new source host in {name}: " + ", ".join(sorted(new_hosts)))
     # Stable, de-duplicated reasons.

@@ -58,6 +58,12 @@ class DecideTests(unittest.TestCase):
         self.assertFalse(decision["merge"])
         self.assertIn("new source host", decision["reasons"][0])
 
+    def test_a_new_package_introduces_its_source_host(self):
+        added = [{"filename": "packages/foo/PKGBUILD", "status": "added",
+                  "patch": "+source=(https://github.com/o/foo/releases/download/v1/foo.tar.gz)\n"}]
+        decision = gate.decide(pr(), added, "package-intake/issue-7", "abc")
+        self.assertTrue(decision["merge"])
+
     def test_a_version_bump_on_the_same_host_merges(self):
         patch = "-source=(https://example.com/foo-1.0.tar.gz)\n+source=(https://example.com/foo-1.1.tar.gz)\n"
         decision = gate.decide(pr(), files(patch=patch), "automation/aur-recipe-updates", "abc")
