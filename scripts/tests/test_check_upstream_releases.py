@@ -117,5 +117,138 @@ class HelperTests(unittest.TestCase):
         self.assertTrue(updater.truthy(True))
 
 
+
+class VercmpAndRefusalTests(unittest.TestCase):
+    def test_vercmp_orders_like_pacman(self):
+        cases = [("1.0", "2.0", -1), ("2.0", "1.0", 1), ("1.0", "1.0", 0),
+                 ("1.0rc1", "1.0", -1), ("1.0.1", "1.0", 1),
+                 ("1:1.0", "2.0", 1), ("1.0-2", "1.0-10", -1),
+                 ("0.3.10", "0.3.9", 1)]
+        for left, right, expected in cases:
+            self.assertEqual(updater.vercmp(left, right), expected, (left, right))
+
+    def test_latest_release_is_max_by_vercmp_not_api_order(self):
+        payload = [{"tag_name": "v1.0", "draft": False, "prerelease": False},
+                   {"tag_name": "v9.0", "draft": False, "prerelease": False},
+                   {"tag_name": "v10.0", "draft": True, "prerelease": False}]
+        with mock.patch.object(updater, "get_json", return_value=payload):
+            chosen = updater.latest_release("owner/repo", False, "v-strip")
+        self.assertEqual(chosen["tag_name"], "v9.0")
+
+    def test_downgrade_is_refused_with_evidence_and_no_write(self):
+        updater.REFUSALS.clear(); updater.UPDATE_EVIDENCE.clear()
+        temporary = tempfile.TemporaryDirectory(); self.addCleanup(temporary.cleanup)
+        folder = Path(temporary.name) / "pacz-bin"; folder.mkdir(parents=True)
+        (folder / "PKGBUILD").write_text(PKGBUILD, encoding="utf-8")
+        (folder / ".SRCINFO").write_text(SRCINFO, encoding="utf-8")
+        with mock.patch.object(updater, "latest_release", return_value=release("v0.2.0")), \
+                mock.patch.object(updater, "release_checksum", return_value=CHECKSUM):
+            result = updater.update_package(folder, dict(DATA))
+        self.assertIn("refused", result)
+        self.assertIn("pacz-bin", updater.REFUSALS)
+        self.assertTrue(updater.UPDATE_EVIDENCE["pacz-bin"]["refused"])
+        self.assertEqual((folder / "PKGBUILD").read_text(encoding="utf-8"), PKGBUILD)
+
+    def test_missing_checksum_is_refused_with_evidence(self):
+        updater.REFUSALS.clear(); updater.UPDATE_EVIDENCE.clear()
+        temporary = tempfile.TemporaryDirectory(); self.addCleanup(temporary.cleanup)
+        folder = Path(temporary.name) / "pacz-bin"; folder.mkdir(parents=True)
+        (folder / "PKGBUILD").write_text(PKGBUILD, encoding="utf-8")
+        (folder / ".SRCINFO").write_text(SRCINFO, encoding="utf-8")
+        with mock.patch.object(updater, "latest_release", return_value=release("v0.4.0")), \
+                mock.patch.object(updater, "release_checksum", return_value=None):
+            result = updater.update_package(folder, dict(DATA))
+        self.assertIn("refused", result)
+        evidence = updater.UPDATE_EVIDENCE["pacz-bin"]
+        self.assertTrue(evidence["refused"])
+        self.assertEqual(evidence["expected_asset"], "pacz-0.4.0-1-x86_64.pkg.tar.zst")
+        self.assertEqual((folder / "PKGBUILD").read_text(encoding="utf-8"), PKGBUILD)
+
+    def test_hyphenated_tag_is_not_a_pkgver(self):
+        with self.assertRaises(ValueError):
+            updater.package_version("v1.0-beta", "v-strip")
+
+
+MUSELINK_PKGBUILD = """pkgname='muselink-bin'
+pkgver='0.7.3'
+pkgrel=1
+arch=('x86_64')
+source=(
+  "muselink-${pkgver}.deb::https://github.com/Aenvo/MuseLink/releases/download/v${pkgver}/MuseLink-${pkgver}-linux-x64.deb"
+  "LICENSE-${pkgver}::https://raw.githubusercontent.com/Aenvo/MuseLink/v${pkgver}/LICENSE"
+)
+sha256sums=('4483f239b88596650df6e2359447c7ace2137597739b0b70034f5ca8f4f71fa5'
+            'SKIP')
+"""
+MUSELINK_SRCINFO = """pkgbase = muselink-bin
+\tpkgver = 0.7.3
+\tpkgrel = 1
+\tarch = x86_64
+\tsource = muselink-0.7.3.deb::https://github.com/Aenvo/MuseLink/releases/download/v0.7.3/MuseLink-0.7.3-linux-x64.deb
+\tsource = LICENSE-0.7.3::https://raw.githubusercontent.com/Aenvo/MuseLink/v0.7.3/LICENSE
+\tsha256sums = 4483f239b88596650df6e2359447c7ace2137597739b0b70034f5ca8f4f71fa5
+\tsha256sums = SKIP
+
+pkgname = muselink-bin
+"""
+MUSELINK_DATA = {
+    "github_repo": "Aenvo/MuseLink",
+    "release_version_format": "v-strip",
+    "release_asset": "MuseLink-{pkgver}-linux-x64.deb",
+    "checksum_asset": "SHA256SUMS.txt",
+    "srcinfo_source": "muselink-{pkgver}.deb::https://github.com/Aenvo/MuseLink/releases/download/{tag}/MuseLink-{pkgver}-linux-x64.deb",
+}
+
+
+class MultilineArrayTests(unittest.TestCase):
+    def run_muselink(self, tag="v0.8.0", pkgbuild=MUSELINK_PKGBUILD,
+                     srcinfo=MUSELINK_SRCINFO):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        folder = Path(temporary.name) / "muselink-bin"
+        folder.mkdir(parents=True)
+        (folder / "PKGBUILD").write_text(pkgbuild, encoding="utf-8")
+        (folder / ".SRCINFO").write_text(srcinfo, encoding="utf-8")
+        fake = {"tag_name": tag, "body": "notes", "assets": [{
+            "name": f"MuseLink-{tag[1:]}-linux-x64.deb",
+            "browser_download_url": f"https://example.invalid/{tag}"}]}
+        with mock.patch.object(updater, "latest_release", return_value=fake), \
+                mock.patch.object(updater, "release_checksum", return_value=CHECKSUM):
+            result = updater.update_package(folder, dict(MUSELINK_DATA))
+        return result, folder
+
+    def test_muselink_multiline_sha256sums_and_source_update(self):
+        # Blocker repro: two-line sha256sums (deb + SKIP LICENSE) and a
+        # two-entry source array used to refuse every update forever.
+        result, folder = self.run_muselink()
+        self.assertIn("updated to 0.8.0", result)
+        pkgbuild = (folder / "PKGBUILD").read_text(encoding="utf-8")
+        srcinfo = (folder / ".SRCINFO").read_text(encoding="utf-8")
+        self.assertIn("pkgver=0.8.0", pkgbuild)
+        self.assertIn(f"sha256sums=('{CHECKSUM}'", pkgbuild)
+        self.assertIn("'SKIP')", pkgbuild)  # second sum preserved
+        self.assertIn('"LICENSE-${pkgver}::https://raw.githubusercontent.com/'
+                      'Aenvo/MuseLink/v${pkgver}/LICENSE"', pkgbuild)
+        self.assertIn("muselink-0.8.0.deb::https://github.com/Aenvo/MuseLink/"
+                      "releases/download/v0.8.0/MuseLink-0.8.0-linux-x64.deb", srcinfo)
+        self.assertIn("LICENSE-0.8.0::", srcinfo)  # second source preserved
+        self.assertIn(f"\tsha256sums = {CHECKSUM}", srcinfo)
+        self.assertIn("\tsha256sums = SKIP", srcinfo)
+
+    def test_literal_multiline_source_replaces_first_entry_only(self):
+        pkgbuild = MUSELINK_PKGBUILD.replace(
+            '"muselink-${pkgver}.deb::https://github.com/Aenvo/MuseLink/'
+            'releases/download/v${pkgver}/MuseLink-${pkgver}-linux-x64.deb"',
+            "'muselink-0.7.3.deb::https://github.com/Aenvo/MuseLink/"
+            "releases/download/v0.7.3/MuseLink-0.7.3-linux-x64.deb'")
+        result, folder = self.run_muselink(pkgbuild=pkgbuild)
+        self.assertIn("updated to 0.8.0", result)
+        pkgbuild = (folder / "PKGBUILD").read_text(encoding="utf-8")
+        self.assertIn("'muselink-0.8.0.deb::https://github.com/Aenvo/MuseLink/"
+                      "releases/download/v0.8.0/MuseLink-0.8.0-linux-x64.deb'", pkgbuild)
+        self.assertIn('"LICENSE-${pkgver}::', pkgbuild)
+        self.assertIn("'SKIP')", pkgbuild)
+
+
 if __name__ == "__main__":
     unittest.main()

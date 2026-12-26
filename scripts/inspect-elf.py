@@ -3,6 +3,7 @@ import json
 import os
 import re
 import select
+import stat
 import shutil
 import subprocess
 import sys
@@ -63,19 +64,21 @@ def bounded_command_output(args, limit, timeout_seconds=READELF_TIMEOUT_SECONDS)
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not select.select([stream], [], [], remaining)[0]:
                 raise TimeoutError(f"command timed out: {Path(args[0]).name}")
-            chunk = os.read(stream.fileno(), min(65536, limit - total))
+            # Read one byte past the limit so output of exactly `limit`
+            # bytes (complete) is not misreported as truncated.
+            chunk = os.read(stream.fileno(), min(65536, limit + 1 - total))
             if not chunk:
                 break
             chunks.append(chunk)
             total += len(chunk)
-            if total >= limit:
+            if total > limit:
                 truncated = True
                 break
     except BaseException:
         _terminate(process)
         raise
     status = _terminate(process)
-    return b"".join(chunks).decode("utf-8", errors="replace"), truncated, status
+    return b"".join(chunks)[:limit].decode("utf-8", errors="replace"), truncated, status
 
 
 def readelf_text(path):
@@ -150,6 +153,7 @@ def parse_readelf_dynamic(text):
             runpath.append(value)
     return {
         "needed": needed[:MAX_LIST],
+        "needed_truncated": len(needed) > MAX_LIST,
         "soname": sonames[0] if sonames else None,
         "rpath": ":".join(rpath) if rpath else None,
         "runpath": ":".join(runpath) if runpath else None,
@@ -161,6 +165,12 @@ def is_stripped(readelf_sections_text):
 
 
 def looks_like_elf(path):
+    # Regular files only (a symlink to one is fine; payload members are
+    # symlink-filtered before this): opening a FIFO/device from a hostile
+    # payload would block the inspection forever.
+    info = os.stat(path)
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"not a regular file: {path}")
     with open(path, "rb") as file:
         return file.read(len(ELF_MAGIC)) == ELF_MAGIC
 
@@ -175,6 +185,7 @@ def inspect_elf_detail(path):
         "arch": header["arch"],
         "interpreter": header["interpreter"],
         "needed": dynamic["needed"][:MAX_LIST],
+        "needed_truncated": dynamic["needed_truncated"],
         "soname": dynamic["soname"],
         "rpath": dynamic["rpath"],
         "runpath": dynamic["runpath"],
@@ -209,33 +220,46 @@ def _relative_member(member):
 
 
 def _collect_members(base, paths):
+    """(members, capped, skipped): regular files only, cap reported honestly."""
+    members, skipped = [], []
     if paths is None:
         if not base.is_dir():
             raise ValueError(f"payload root is not a directory: {base}")
-        members = []
         for current, directories, files in os.walk(base):
             directories[:] = sorted(name for name in directories
                                     if not os.path.islink(os.path.join(current, name)))
             for name in sorted(files):
                 absolute = os.path.join(current, name)
-                if os.path.islink(absolute):
+                relative = os.path.relpath(absolute, base)
+                try:
+                    info = os.lstat(absolute)
+                except OSError:
+                    skipped.append(relative)
                     continue
-                members.append((os.path.relpath(absolute, base), Path(absolute)))
-                if len(members) >= MAX_PAYLOAD_FILES:
-                    return members
-        return members
-    members = []
+                if not stat.S_ISREG(info.st_mode):
+                    skipped.append(relative)  # symlink/FIFO/device: never opened
+                    continue
+                members.append((relative, Path(absolute)))
+                if len(members) > MAX_PAYLOAD_FILES:
+                    return members[:MAX_PAYLOAD_FILES], True, skipped
+        return members, False, skipped
     for raw in paths:
         relative = _relative_member(raw)
         if relative is None:
             continue
         absolute = base / relative
-        if absolute.is_symlink():
+        try:
+            info = os.lstat(absolute)
+        except OSError:
+            skipped.append(relative)
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            skipped.append(relative)
             continue
         members.append((relative, absolute))
-        if len(members) >= MAX_PAYLOAD_FILES:
-            break
-    return members
+        if len(members) > MAX_PAYLOAD_FILES:
+            return members[:MAX_PAYLOAD_FILES], True, skipped
+    return members, False, skipped
 
 
 def _capped(values):
@@ -247,8 +271,8 @@ def summarize_payload(root, paths=None, host_arch="x86_64"):
     base = Path(root)
     if not base.exists():
         raise ValueError(f"payload root does not exist: {base}")
-    members = _collect_members(base, paths)
-    elves, unreadable = [], []
+    members, members_capped, skipped = _collect_members(base, paths)
+    elves, unreadable = [], list(skipped)
     for relative, absolute in members:
         try:
             if looks_like_elf(absolute):
@@ -268,9 +292,11 @@ def summarize_payload(root, paths=None, host_arch="x86_64"):
             "foreign_count": 0,
             "foreign_elves": [],
             "unreadable": _capped(sorted(unreadable))[0],
-            "truncated": False,
+            "rpaths": [],
+            "truncated": members_capped,
         }
-    binaries, bundled, system, foreign = [], [], [], []
+    binaries, bundled, system, foreign, rpaths = [], [], [], [], []
+    needed_truncated = False
     bundled_sonames, system_sonames, needed = set(), set(), set()
     for relative, absolute in elves:
         try:
@@ -281,8 +307,14 @@ def summarize_payload(root, paths=None, host_arch="x86_64"):
         if detail["arch"] != host_arch:
             foreign.append({"path": relative, "arch": detail["arch"]})
             continue
+        if detail.get("rpath") or detail.get("runpath"):
+            rpaths.append({"path": relative, "rpath": detail.get("rpath"),
+                           "runpath": detail.get("runpath")})
+        needed_truncated = needed_truncated or bool(detail.get("needed_truncated"))
         if detail["type"] == "ET_EXEC" or (detail["type"] == "ET_DYN" and detail["interpreter"]):
-            binaries.append({"path": relative, "arch": detail["arch"], "interpreter": detail["interpreter"]})
+            binaries.append({"path": relative, "arch": detail["arch"],
+                             "interpreter": detail["interpreter"],
+                             "rpath": detail.get("rpath"), "runpath": detail.get("runpath")})
         if detail["type"] == "ET_DYN" and detail["soname"]:
             entry = {"path": relative, "soname": detail["soname"]}
             if relative.startswith(SYSTEM_LIBRARY_PREFIXES):
@@ -298,6 +330,7 @@ def summarize_payload(root, paths=None, host_arch="x86_64"):
     needed_out, needed_cut = _capped(sorted(needed))
     unresolved_out, unresolved_cut = _capped(sorted(needed - (bundled_sonames | system_sonames)))
     foreign_out, foreign_cut = _capped(sorted(foreign, key=lambda item: item["path"]))
+    rpaths_out, rpaths_cut = _capped(sorted(rpaths, key=lambda item: item["path"]))
     unreadable_out, unreadable_cut = _capped(sorted(unreadable))
     return {
         "available": True,
@@ -311,8 +344,10 @@ def summarize_payload(root, paths=None, host_arch="x86_64"):
         "system_libraries": system_out,
         "unresolved": unresolved_out,
         "unreadable": unreadable_out,
+        "rpaths": rpaths_out,
         "truncated": any((binaries_cut, bundled_cut, system_cut, needed_cut, unresolved_cut,
-                          unreadable_cut, foreign_cut)),
+                          unreadable_cut, foreign_cut, rpaths_cut, members_capped,
+                          needed_truncated)),
     }
 
 

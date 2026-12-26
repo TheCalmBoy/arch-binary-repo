@@ -105,6 +105,94 @@ class RetentionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             assets_to_prune([pkg("pacz-bin", "0.3.1-1")], ["repository/*.pkg.tar.zst"])
 
+class GuardTests(unittest.TestCase):
+    def test_garbage_current_entry_refuses_to_prune(self):
+        assets = [pkg("foo", "2-1"), pkg("bar", "1-1")]
+        with self.assertRaisesRegex(ValueError, "unparseable current"):
+            assets_to_prune(assets, [pkg("foo", "2-1"), "GARBAGE"])
+        with self.assertRaises(ValueError):
+            assets_to_prune(assets, [pkg("foo", "2-1") + ".sig"])
+
+    def test_partial_current_list_mass_prune_guard(self):
+        assets = [pkg(name, "1-1") for name in
+                  ("a-bin", "b-bin", "c-bin", "d-bin", "e-bin")]
+        with self.assertRaisesRegex(ValueError, "mass prune"):
+            assets_to_prune(assets, [pkg("a-bin", "1-1")])
+        # Explicit escape hatch for a deliberate mass removal.
+        prune = assets_to_prune(assets, [pkg("a-bin", "1-1")],
+                                allow_mass_prune=True)
+        self.assertEqual(len(prune), 4)
+        # Removing one of two is a normal deletion, not mass prune.
+        self.assertEqual(
+            assets_to_prune(assets[:2], [pkg("a-bin", "1-1")]),
+            [pkg("b-bin", "1-1")])
+
+    def test_orphan_sig_does_not_eat_fallback_slot(self):
+        current = [pkg("foo", "2-1")]
+        assets = [pkg("foo", "2-1"), pkg("foo", "2-1") + ".sig",
+                  pkg("foo", "1.5-1") + ".sig",  # orphan: no package
+                  pkg("foo", "1-1"), pkg("foo", "1-1") + ".sig"]
+        self.assertEqual(assets_to_prune(assets, current),
+                         [pkg("foo", "1.5-1") + ".sig"])
+
+    def test_equal_vercmp_tie_break_is_deterministic(self):
+        current = [pkg("foo", "2-1")]
+        assets = [pkg("foo", "2-1"), pkg("foo", "1.01-1"),
+                  pkg("foo", "1.1-1")]
+        self.assertEqual(vercmp("1.01-1", "1.1-1"), 0)
+        for ordered in (assets, list(reversed(assets))):
+            self.assertEqual(assets_to_prune(ordered, current),
+                             [pkg("foo", "1.01-1")])
+
+    def test_vercmp_without_pkgrel_and_bad_epoch(self):
+        self.assertEqual(vercmp("1.0", "1.0-1"), 0)
+        self.assertLess(vercmp("1.0", "1.0.1-1"), 0)
+        with self.assertRaises(ValueError):
+            vercmp("x:1-1", "1-1")
+        with self.assertRaises(ValueError):
+            vercmp("9999999999:1-1", "1-1")
+
+    def test_asset_path_compared_by_basename(self):
+        current = [pkg("foo", "2-1")]
+        assets = [f"repo/{pkg('foo', '2-1')}", pkg("foo", "1-1"),
+                  pkg("foo", "0.9-1")]
+        self.assertEqual(assets_to_prune(assets, current),
+                         [pkg("foo", "0.9-1")])
+        self.assertIsNone(parse_package_filename("repo/" + pkg("foo", "2-1")))
+        self.assertIsNone(parse_package_filename(pkg("-foo", "2-1")))
+        self.assertIsNone(parse_package_filename("foo-..-1-x86_64.pkg.tar.zst"))
+
+
+
+class MassDeletionTokenTests(unittest.TestCase):
+    """B4: the committed token authorises retention pruning too."""
+
+    def assets(self, names):
+        return [pkg(name, "1-1") for name in names] + \
+            [pkg(name, "1-1") + ".sig" for name in names]
+
+    def test_token_names_allow_mass_prune(self):
+        names = [f"p{i}-bin" for i in range(10)]
+        prune = assets_to_prune(
+            self.assets(names), [pkg("p0-bin", "1-1")],
+            allow_mass_prune=set(names[1:]))
+        self.assertEqual(len(prune), 18)
+
+    def test_partial_token_still_refuses(self):
+        names = [f"p{i}-bin" for i in range(10)]
+        with self.assertRaisesRegex(ValueError, "mass prune"):
+            assets_to_prune(self.assets(names), [pkg("p0-bin", "1-1")],
+                            allow_mass_prune={"p1-bin"})
+
+    def test_delete_everything_with_token(self):
+        names = ["a-bin", "b-bin"]
+        prune = assets_to_prune(self.assets(names), [],
+                                allow_mass_prune=set(names))
+        self.assertEqual(sorted(prune), sorted(self.assets(names)))
+        with self.assertRaises(ValueError):
+            assets_to_prune(self.assets(names), [],
+                            allow_mass_prune={"a-bin"})
+
 
 if __name__ == "__main__":
     unittest.main()

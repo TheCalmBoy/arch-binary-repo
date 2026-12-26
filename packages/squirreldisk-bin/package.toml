@@ -1,5 +1,11 @@
 pkgbase = "squirreldisk-bin"
 source = "custom"
 acquisition = "upstream-binary"
+github_repo = "adileo/squirreldisk"
+updater_opt_out = true
+updater_opt_out_reason = "Upstream publishes no SHA-256 checksum asset (verified 2026-12-26; latest v2.7.0 matches packaged 2.7.0) and check-upstream-releases.py has no checksum-less mode: it requires checksum_asset. Re-enable by adding release_asset/checksum_asset once upstream ships checksums or the checker learns to use the GitHub asset digest."
+updater_release_asset = "SquirrelDisk-Linux-x86_64.tar.gz"
+updater_release_version_format = "v-strip"
+updater_srcinfo_source = "squirreldisk-bin.tar.gz::https://github.com/adileo/squirreldisk/releases/download/{tag}/SquirrelDisk-Linux-x86_64.tar.gz"
 build_method = "upstream_binary"
 source_origin = "github_release"

@@ -79,11 +79,19 @@ class BuildMethodTests(unittest.TestCase):
         self.assertEqual(detect_build_method(COMMENTED), "upstream_binary")
 
     def test_prepare_and_check_also_count(self):
-        for name in ("prepare", "check"):
-            with self.subTest(function=name):
-                self.assertEqual(
-                    detect_build_method(f"pkgname=x\n{name}() {{\n  true\n}}\n"), "source_build"
-                )
+        # prepare() outside a -bin repack is part of a source build, and a
+        # check() running a real test suite marks a source build; a trivial
+        # check() that merely runs the upstream binary stays upstream_binary
+        # (routine -bin shape, see detect_build_method).
+        self.assertEqual(
+            detect_build_method("pkgname=x\nprepare() {\n  true\n}\n"), "source_build"
+        )
+        self.assertEqual(
+            detect_build_method("pkgname=x\ncheck() {\n  pytest\n}\n"), "source_build"
+        )
+        self.assertEqual(
+            detect_build_method("pkgname=x\ncheck() {\n  true\n}\n"), "upstream_binary"
+        )
 
 
 class ProvenanceTests(unittest.TestCase):

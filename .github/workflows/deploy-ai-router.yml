@@ -22,6 +22,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -36,7 +37,10 @@ jobs:
 
   deploy:
     needs: verify
-    if: github.event_name != 'pull_request'
+    # Production deploy only from main: push is already main-only, and a
+    # manual workflow_dispatch from a branch/tag must not ship unmerged
+    # Worker code with the production secrets.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

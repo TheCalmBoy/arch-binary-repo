@@ -21,3 +21,17 @@ test("an account that was never parked never expires", () => {
 test("a baseline without a timestamp is left alone rather than guessed", () => {
   assert.equal(isPendingExpired({ pending_baseline: 10, pending_since: null }, 9_999_999), false);
 });
+
+test("the expiry value and boundary are pinned", () => {
+  assert.equal(PENDING_EXPIRY_MS, 180_000);
+  assert.equal(isPendingExpired(parked, 1_000_000 + PENDING_EXPIRY_MS - 1), false);
+  assert.equal(isPendingExpired(parked, 1_000_000 + PENDING_EXPIRY_MS), true);
+  assert.equal(isPendingExpired(parked, 1_000_000 + PENDING_EXPIRY_MS + 1), true);
+});
+
+test("hostile timestamps do not park forever", () => {
+  assert.equal(isPendingExpired({ pending_baseline: 0, pending_since: 0 }, PENDING_EXPIRY_MS), true);
+  assert.equal(isPendingExpired({ pending_baseline: 10, pending_since: NaN }, 9_999_999), true);
+  assert.equal(isPendingExpired({ pending_baseline: 10, pending_since: "soon" }, 9_999_999), true);
+  assert.equal(isPendingExpired(undefined, 9_999_999), false);
+});

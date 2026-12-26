@@ -14,7 +14,7 @@ REQUIRED_RULES = {
         "chrome-sandbox",
         "Keep the supplied source line's local file name, URL, and checksum unchanged",
         "elf_evidence",
-        "artifact_ranking carries a note",
+        "fenced artifact_ranking note is present",
         "foreign_elves",
         "Every answer carries a rationale",
         "Keep intent under 300 characters",
@@ -51,8 +51,6 @@ class RouterPromptRuleTests(unittest.TestCase):
         self.assertIn("never edit package.toml, workflows, scripts, credentials, signing, or publishing", body)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 NAMING = ("Naming rule: the -bin suffix is only for upstream-binary repacks; "
@@ -104,3 +102,7 @@ class CanonicalNamingAndGateTests(unittest.TestCase):
         self.assertNotIn("Every repository `pkgbase` and `pkgname` ends in `-bin`", guide)
         template = (REPO / owned[1]).read_text(encoding="utf-8")
         self.assertNotIn("every package in this repository uses the -bin suffix", template)
+
+
+if __name__ == "__main__":
+    unittest.main()

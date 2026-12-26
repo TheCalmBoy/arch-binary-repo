@@ -1,5 +1,10 @@
 pkgbase = "ungoogled-chromium-portable-bin"
 source = "custom"
 acquisition = "upstream-binary"
+github_repo = "ungoogled-software/ungoogled-chromium-portablelinux"
+updater_opt_out = true
+updater_opt_out_reason = "Upstream publishes no SHA-256 checksum asset and its tag format is '<pkgver>-<upstream-pkgrel>' with no v prefix (verified 2026-12-26; latest 159.0.8154.112-1 vs packaged 159.0.8154.58, already stale; the packaged release's tag was 159.0.8154.58-2 while its asset name embeds -1, so tag and asset pkgrels disagree). check-upstream-releases.py supports neither checksum-less updates nor this tag format. Re-enable once the checker supports both."
+updater_release_asset = "ungoogled-chromium-{pkgver}-1-x86_64_linux.tar.xz"
+updater_srcinfo_source = "ungoogled-chromium-portable-bin.tar.xz::https://github.com/ungoogled-software/ungoogled-chromium-portablelinux/releases/download/{tag}/ungoogled-chromium-{pkgver}-1-x86_64_linux.tar.xz"
 build_method = "upstream_binary"
 source_origin = "github_release"

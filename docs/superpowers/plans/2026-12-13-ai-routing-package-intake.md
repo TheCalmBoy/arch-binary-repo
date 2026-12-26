@@ -1,5 +1,15 @@
 # AI Routing and Package Intake Implementation Plan
 
+
+> **SUPERSEDED — historical document, do not follow this plan.**
+> The current design is autonomous with no human review: deterministic
+> evidence and hard validation gates decide what publishes, and an LLM is
+> only a fallback that receives the full evidence bundle, with its patch
+> re-validated deterministically before use. Where this document
+> describes human approval, trusted-maintainer gates, naming rules, or
+> any other process step, the current code and README win. Kept only as
+> a record of the original 2026-12-13 design.
+
 > **For agentic workers:** Use `superpowers:executing-plans` to implement this plan task by task. The user selected native execution by the primary agent; do not delegate.
 
 **Goal:** Add immediate trusted package intake, deterministic scheduled maintenance, and a bounded Cloudflare AI router with a dynamically sized account pool.

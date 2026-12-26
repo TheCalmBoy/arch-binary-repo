@@ -5,6 +5,7 @@ catalog_allowlist.py and validate-package.py against stubbed
 gpg/repo-add/repo-remove/bsdtar/zstd/pacman, so they need no Arch
 tooling and assert exactly what would (and would not) be signed.
 """
+import importlib.util
 import io
 import json
 import os
@@ -14,6 +15,8 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.error
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -372,14 +375,22 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(len(plan["deletions"]["delete_files"]), 2)
 
     def test_deletion_propagates_with_no_new_packages(self):
+        # Kept split members make this a normal (non-mass) deletion:
+        # 2 of 5 published names, under the mass-deletion guard.
         previous = [record("foo-bin", "foo-bin", "2.0-1",
                            directory="/repository"),
                     record("gone-bin", "gone-bin", "1.0-1",
+                           directory="/repository"),
+                    record("split", "split", "1.0-1",
+                           directory="/repository"),
+                    record("split", "split-tools", "1.0-1",
                            directory="/repository"),
                     record("split", "split-oldmember", "1.0-1",
                            directory="/repository")]
         plan = self.plan(previous=previous, entries=status(
             ("foo-bin", "foo-bin", "2.0-1"), ("gone-bin", "gone-bin", "1.0-1"),
+            ("split", "split", "1.0-1"),
+            ("split-tools", "split", "1.0-1"),
             ("split-oldmember", "split", "1.0-1")))
         self.assertEqual(plan["decision"], "publish")
         self.assertEqual(plan["deletions"]["remove_names"],
@@ -450,6 +461,303 @@ class MatrixSentinelTests(unittest.TestCase):
                 [{"pkgbase": "foo-bin"}], catalog)
             self.assertIsNone(sentinel)
             self.assertEqual(stale, [])
+
+
+class GuardTests(unittest.TestCase):
+    """Empty/mass deletion, malformed state, NAME hardening (F4)."""
+
+    def catalog(self, tmp, packages=("foo-bin",)):
+        return make_catalog(tmp, {name: srcinfo(name) for name in packages})
+
+    def test_name_rejects_leading_dash_dotdot_uppercase(self):
+        for bad in ("-foo", "--check-dependencies", "..", ".foo", "FOO",
+                    "foo..bar", ""):
+            self.assertIsNone(allowlist.NAME.fullmatch(bad), bad)
+        for good in ("foo", "foo-bin", "libsigc++", "python3.11", "a"):
+            self.assertIsNotNone(allowlist.NAME.fullmatch(good), good)
+        with self.assertRaises(ValueError):
+            allowlist.parse_srcinfo(srcinfo("-foo"))
+        with self.assertRaises(ValueError):
+            record("foo-bin", "foo-bin", "x:1-1")
+        with self.assertRaises(ValueError):
+            record("foo-bin", "foo-bin", "1.0")
+
+    def test_duplicate_scalar_and_epoch_zero_srcinfo(self):
+        with self.assertRaisesRegex(ValueError, "duplicate pkgver"):
+            allowlist.parse_srcinfo(
+                "pkgbase = foo\n\tpkgver = 1\n\tpkgver = 2\n"
+                "\tpkgrel = 1\n\tarch = x86_64\n\npkgname = foo\n")
+        parsed = allowlist.parse_srcinfo(srcinfo("foo", epoch="0"))
+        self.assertEqual(allowlist.spec_for(parsed, "foo")["version"], "1.0-1")
+
+    def test_package_folder_replaced_by_file_is_error_not_deletion(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.catalog(tmp)
+            (Path(tmp) / "packages" / ".gitkeep").write_text("")
+            allowlist.load_catalog(tmp)  # allowlisted file is fine
+            (Path(tmp) / "packages" / "bar-bin").write_text("oops")
+            with self.assertRaisesRegex(ValueError, "not a package directory"):
+                allowlist.load_catalog(tmp)
+
+    def test_empty_catalog_refuses_to_wipe_published(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "packages").mkdir()
+            catalog = allowlist.load_catalog(tmp)
+            previous = [record("foo-bin", "foo-bin", "1.0-1",
+                               directory="/repository")]
+            plan = allowlist.plan_publish(catalog, [], previous, [])
+            self.assertEqual(plan["decision"], "reject")
+            self.assertIn("empty_catalog",
+                          [e["code"] for e in plan["errors"]])
+            allowed = allowlist.plan_publish(
+                catalog, [], previous, [],
+                allow_mass_deletion={"foo-bin"})
+            self.assertEqual(allowed["decision"], "publish")
+            self.assertEqual(allowed["deletions"]["remove_names"], ["foo-bin"])
+
+    def test_mass_deletion_guard_and_single_deletion_allowed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = self.catalog(tmp)
+            previous = [record(name, name, "1.0-1", directory="/repository")
+                        for name in ("foo-bin", "gone-a", "gone-b")]
+            plan = allowlist.plan_publish(catalog, [], previous, [])
+            self.assertEqual(plan["decision"], "reject")  # 2 of 3
+            self.assertIn("mass_deletion",
+                          [e["code"] for e in plan["errors"]])
+            allowed = allowlist.plan_publish(
+                catalog, [], previous, [], allow_mass_deletion=True)
+            self.assertEqual(allowed["decision"], "publish")
+            # Token naming only one of the two does not allow it.
+            partial = allowlist.plan_publish(
+                catalog, [], previous, [],
+                allow_mass_deletion={"gone-a"})
+            self.assertEqual(partial["decision"], "reject")
+            single = allowlist.plan_publish(catalog, [], previous[:2], [])
+            self.assertEqual(single["decision"], "publish")
+            self.assertEqual(single["deletions"]["remove_names"], ["gone-a"])
+
+    def test_first_publish_incoming_without_previous_allowed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = self.catalog(tmp)
+            plan = allowlist.plan_publish(
+                catalog, [record("foo-bin", "foo-bin", "1.0-1")], [], None)
+            self.assertEqual(plan["decision"], "publish")
+            self.assertEqual(plan["errors"], [])
+
+    def test_malformed_status_is_structured_reject_not_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = self.catalog(tmp)
+            for entries in (["oops"], "oops", 3,
+                            [{"name": "foo-bin", "pkgbase": "foo-bin",
+                              "version": "x:1-1"}],
+                            [{"name": 3, "pkgbase": "foo-bin",
+                              "version": "1.0-1"}],
+                            [{"name": "foo-bin", "pkgbase": "foo-bin",
+                              "version": "1.0-1"},
+                             {"name": "foo-bin", "pkgbase": "foo-bin",
+                              "version": "1.0-1"}]):
+                plan = allowlist.plan_publish(catalog, [], [], entries)
+                self.assertEqual(plan["decision"], "reject", entries)
+                self.assertIn("malformed_status",
+                              [e["code"] for e in plan["errors"]])
+                json.dumps(plan)  # evidence bundle serializes
+            self.assertEqual(
+                allowlist.deletion_pending(["oops"], catalog),
+                [{"name": None, "pkgbase": None, "version": None}])
+
+    def test_plan_from_disk_missing_state_fails_closed_with_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.catalog(tmp)
+            root = Path(tmp)
+            plan = allowlist.plan_from_disk(
+                root, root / "incoming", root / "repository",
+                root / "status.json")
+            self.assertEqual(plan["decision"], "reject")
+            self.assertTrue(any("missing" in e["message"]
+                                for e in plan["errors"]))
+            json.dumps(plan)
+            # Explicit first publish: absent state is expected.
+            plan = allowlist.plan_from_disk(
+                root, root / "incoming", root / "repository",
+                root / "status.json", first_publish=True)
+            self.assertNotEqual(plan["decision"], "reject")
+            # Dirs present but status missing still fails closed.
+            (root / "incoming").mkdir()
+            (root / "repository").mkdir()
+            plan = allowlist.plan_from_disk(
+                root, root / "incoming", root / "repository",
+                root / "status.json")
+            self.assertEqual(plan["decision"], "reject")
+
+    def test_mass_deletion_token_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.catalog(tmp)
+            root = Path(tmp)
+            (root / "incoming").mkdir()
+            (root / "repository").mkdir()
+            (root / "repository" / "myrepo.db.tar.zst").write_bytes(b"db")
+            (root / "status.json").write_text(json.dumps({"packages": status(
+                ("gone-a", "gone-a", "1.0-1"),
+                ("gone-b", "gone-b", "1.0-1"))}))
+            plan = allowlist.plan_from_disk(
+                root, root / "incoming", root / "repository",
+                root / "status.json")
+            self.assertEqual(plan["decision"], "reject")
+            (root / "packages" / ".allow-mass-deletion").write_text(
+                "gone-a\ngone-b\n")
+            plan = allowlist.plan_from_disk(
+                root, root / "incoming", root / "repository",
+                root / "status.json")
+            self.assertNotEqual(plan["decision"], "reject", plan["errors"])
+
+    def test_cli_malformed_status_emits_evidence_no_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.catalog(tmp)
+            root = Path(tmp)
+            (root / "incoming").mkdir()
+            (root / "repository").mkdir()
+            (root / "repository" / "myrepo.db.tar.zst").write_bytes(b"db")
+            (root / "status.json").write_text('["not-a-dict"]')
+            result = subprocess.run(
+                [sys.executable, str(SCRIPTS / "catalog_allowlist.py"),
+                 "plan", "--root", tmp,
+                 "--incoming-dir", str(root / "incoming"),
+                 "--repo-dir", str(root / "repository"),
+                 "--status", str(root / "status.json")],
+                capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 3)
+            self.assertIn("EVIDENCE_BUNDLE_BEGIN", result.stdout)
+            self.assertIn("gather_error", result.stdout)
+            self.assertNotIn("Traceback", result.stdout + result.stderr)
+
+
+def load_script(name):
+    spec = importlib.util.spec_from_file_location(
+        name.replace("-", "_").removesuffix(".py"), SCRIPTS / name)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class RestorePreviousTests(unittest.TestCase):
+    FP = "A" * 40
+
+    def setUp(self):
+        self.restore = load_script("restore-previous.py")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dest = Path(self.tmp.name) / "repository"
+        self.assets = {
+            "myrepo.db.tar.zst": b"db",
+            "myrepo.db.tar.zst.sig": b"sig",
+            "myrepo.files": b"filesdb",
+            "myrepo.files.sig": b"filessig",
+            "foo-1.0-1-x86_64.pkg.tar.zst": b"pkg",
+            "foo-1.0-1-x86_64.pkg.tar.zst.sig": b"pkgsig",
+            "status.json": b'{"packages": []}',
+        }
+
+    def fake_get(self, url):
+        name = url.rsplit("/", 1)[-1]
+        if name not in self.assets:
+            raise urllib.error.HTTPError(url, 404, "not found", None, None)
+        return io.BytesIO(self.assets[name])
+
+    def fake_run(self, argv, **kwargs):
+        if argv[0] == "gpg":
+            return subprocess.CompletedProcess(
+                argv, 0, stdout=f"[GNUPG:] VALIDSIG {self.FP} 2026\n")
+        return subprocess.CompletedProcess(
+            argv, 0,
+            stdout="%FILENAME%\nfoo-1.0-1-x86_64.pkg.tar.zst\n")
+
+    def run_restore(self, env=None):
+        env = {"REPO_GPG_FINGERPRINT": self.FP, **(env or {})}
+        with mock.patch.object(self.restore, "get", self.fake_get), \
+                mock.patch.object(self.restore.subprocess, "run",
+                                  self.fake_run):
+            return self.restore.main(
+                ["https://example.invalid/repo", "myrepo", str(self.dest)],
+                env=env)
+
+    def test_restores_db_and_files_db_with_pinned_key(self):
+        self.assertEqual(self.run_restore(), 0)
+        for name in ("myrepo.db.tar.zst", "myrepo.db", "myrepo.files",
+                     "myrepo.files.sig", "myrepo.files.tar.zst",
+                     "myrepo.files.tar.zst.sig",
+                     "foo-1.0-1-x86_64.pkg.tar.zst"):
+            self.assertTrue((self.dest / name).is_file(), name)
+        self.assertEqual((self.dest / "myrepo.files.tar.zst").read_bytes(),
+                         b"filesdb")
+        self.assertTrue((Path(self.tmp.name) / "status.json").is_file())
+
+    def test_wrong_signing_key_refused(self):
+        self.FP = "B" * 40
+        with self.assertRaisesRegex(SystemExit, "pinned repo key"):
+            self.run_restore(env={"REPO_GPG_FINGERPRINT": "A" * 40})
+
+    def test_double_404_needs_explicit_first_publish(self):
+        self.assets = {}
+        with self.assertRaisesRegex(SystemExit, "first publish"):
+            self.run_restore()
+        stale = Path(self.tmp.name) / "status.json"
+        stale.write_text("{}")
+        self.assertEqual(
+            self.run_restore(env={"ARCH_REPO_ALLOW_FIRST_PUBLISH": "1"}), 0)
+        self.assertFalse(stale.exists())
+
+    def test_filename_collisions_rejected(self):
+        validate = self.restore.validate_filenames
+        for names in (["foo-1.0-1-x86_64.pkg.tar.zst"] * 2,
+                      ["myrepo.db.tar.zst"],
+                      ["myrepo.files"],
+                      ["status.json"],
+                      ["foo-1.0-1-x86_64.pkg.tar.zst.sig"],
+                      ["../foo-1.0-1-x86_64.pkg.tar.zst"],
+                      ["-foo-1.0-1-x86_64.pkg.tar.zst"]):
+            with self.assertRaises(SystemExit, msg=str(names)):
+                validate(names, "myrepo")
+
+
+class VerifyPublishedTests(unittest.TestCase):
+    def setUp(self):
+        self.verify = load_script("verify-published.py")
+        self.urls = []
+        self.status = {"packages": [{"name": "foo", "pkgbase": "foo",
+                                     "version": "2.0-1"}]}
+
+    def fake_urlopen(self, request, timeout=None):
+        url = request.full_url
+        self.urls.append(url)
+        if "status.json" in url:
+            return io.BytesIO(json.dumps(self.status).encode())
+        if url.split("?")[0].endswith((".db.tar.zst", ".db.tar.zst.sig")):
+            return io.BytesIO(b"signed-db")
+        raise urllib.error.HTTPError(url, 404, "not found", None, None)
+
+    def run_verify(self, argv):
+        with mock.patch.object(self.verify.urllib.request, "urlopen",
+                               self.fake_urlopen), \
+                mock.patch.object(self.verify.shutil, "which",
+                                  return_value=None):
+            return self.verify.main(argv)
+
+    def test_expect_version_and_cache_bust_and_signed_db(self):
+        self.assertEqual(
+            self.run_verify(["foo", "--expect-version", "2.0-1"]), 0)
+        self.assertTrue(all("?verify=" in url for url in self.urls))
+        self.assertTrue(any("myrepo.db.tar.zst.sig" in url
+                            for url in self.urls))
+        self.assertEqual(
+            self.run_verify(["foo", "--expect-version", "3.0-1"]), 1)
+        self.assertEqual(self.run_verify(["absent"]), 1)
+
+    def test_malformed_status_is_exit_2(self):
+        self.status = "oops"
+        self.assertEqual(self.run_verify(["foo"]), 2)
+        with self.assertRaises(ValueError):
+            self.verify.find_package({"packages": "oops"}, "foo")
+        self.assertEqual(self.run_verify([]), 2)
 
 
 # --- publish integration ---------------------------------------------------
@@ -704,6 +1012,109 @@ class PublishIntegrationTests(unittest.TestCase):
         self.assertIn("setuid", result.stdout + result.stderr)
         self.assertIn("EVIDENCE_BUNDLE_BEGIN", result.stderr)
         self.assertNotIn("--detach-sign", self.stub_calls())
+
+    def test_shell_lines_producer_failure_aborts_before_signing(self):
+        self.previous("foo-bin", "1.0-1")
+        self.incoming("foo-bin", "2.0-1", marker=b"new")
+        self.write_status(("foo-bin", "foo-bin", "1.0-1"))
+        real = self.ws / "scripts" / "catalog_allowlist_real.py"
+        shutil.copy(self.ws / "scripts" / "catalog_allowlist.py", real)
+        (self.ws / "scripts" / "catalog_allowlist.py").write_text(
+            "import runpy, sys\n"
+            "if len(sys.argv) > 3 and sys.argv[1] == 'shell-lines' "
+            "and sys.argv[3] == 'incoming_groups':\n"
+            "    sys.exit(42)\n"
+            f"sys.argv[0] = {str(real)!r}\n"
+            f"runpy.run_path({str(real)!r}, run_name='__main__')\n")
+        result = self.run_publish()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to sign", result.stdout + result.stderr)
+        self.assertNotIn("--detach-sign", self.stub_calls())
+        self.assertNotIn("repo-add", self.stub_calls())
+        self.assertNotIn("repo-remove", self.stub_calls())
+
+    def test_status_only_publish_keeps_restored_db_and_files(self):
+        self.previous("foo-bin", "2.0-1")
+        repo = self.ws / "repository"
+        for name in ("myrepo.db.tar.zst.sig", "myrepo.files.tar.zst",
+                     "myrepo.files.tar.zst.sig"):
+            (repo / name).write_bytes(b"restored")
+        # Status carries a zombie: publish refreshes status only, runs
+        # neither repo-add nor repo-remove, and must still materialize
+        # .db/.files from the restored databases (no reset).
+        self.write_status(("foo-bin", "foo-bin", "2.0-1"),
+                          ("zombie", "zombie", "1.0-1"))
+        result = self.run_publish()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("published=true", self.output())
+        for name in ("myrepo.db", "myrepo.db.sig", "myrepo.files",
+                     "myrepo.files.sig"):
+            self.assertEqual((repo / name).read_bytes(), b"restored"
+                             if name != "myrepo.db" else b"db", name)
+
+
+
+class ReviewBlockerTests(unittest.TestCase):
+    """B1 relabel, B3 split verify, B7 short key ID."""
+
+    def test_pre_v2_status_hash_relabels_instead_of_noop_loop(self):
+        import build_gate
+        with tempfile.TemporaryDirectory() as tmp:
+            catalog = make_catalog(tmp, {"foo-bin": srcinfo("foo-bin", pkgver="2.0")})
+            folder = Path(tmp) / "packages" / "foo-bin"
+            previous = [record("foo-bin", "foo-bin", "2.0-1",
+                               directory="/repository")]
+            for old_hash in (build_gate.v1_digest(folder),
+                             build_gate.legacy_digest(folder)):
+                entries = [{"name": "foo-bin", "pkgbase": "foo-bin",
+                            "version": "2.0-1", "recipe_hash": old_hash}]
+                # Same-version rebuild is dropped, yet the plan must
+                # publish a status refresh relabelling to v2.
+                plan = allowlist.plan_publish(
+                    catalog,
+                    [record("foo-bin", "foo-bin", "2.0-1", sha="b" * 64)],
+                    previous, entries)
+                self.assertEqual(plan["decision"], "publish", plan["errors"])
+                self.assertTrue(plan["status_refresh"])
+                self.assertIn("recipe_hash_relabel",
+                              {w["code"] for w in plan["warnings"]})
+            # Already v2: genuine noop.  Unknown hash (real recipe
+            # change): never relabelled.
+            for digest, decision in (
+                    (build_gate.recipe_digest(folder), "noop"),
+                    ("0" * 64, "noop")):
+                entries = [{"name": "foo-bin", "pkgbase": "foo-bin",
+                            "version": "2.0-1", "recipe_hash": digest}]
+                plan = allowlist.plan_publish(catalog, [], previous, entries)
+                self.assertEqual(plan["decision"], decision)
+                self.assertNotIn("recipe_hash_relabel",
+                                 {w["code"] for w in plan["warnings"]})
+
+    def test_verify_split_pkgbase_entries(self):
+        verify = load_script("verify-published.py")
+        status = {"packages": [
+            {"name": "foo", "pkgbase": "foo", "version": "1-1",
+             "arch": "x86_64"},
+            {"name": "foo-tools", "pkgbase": "foo", "version": "2-1",
+             "arch": "x86_64"},
+        ]}
+        self.assertEqual(len(verify.find_packages(status, "foo")), 2)
+        self.assertEqual(verify.find_package(status, "foo")["name"], "foo")
+        status["packages"].append(dict(status["packages"][0]))
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            verify.find_packages(status, "foo")
+
+    def test_short_key_id_accepted(self):
+        restore = load_script("restore-previous.py")
+        self.assertEqual(
+            restore.pinned_fingerprint({"REPO_GPG_KEY_ID": "abcd1234"}),
+            "ABCD1234")
+        self.assertEqual(
+            restore.pinned_fingerprint(
+                {"REPO_GPG_KEY_ID": "abcd 1234 efgh 5678".replace("efgh", "ef01")}),
+            "ABCD1234EF015678")
+        with self.assertRaises(SystemExit):
+            restore.pinned_fingerprint({"REPO_GPG_KEY_ID": "abc123"})
 
 
 if __name__ == "__main__":

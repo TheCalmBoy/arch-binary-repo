@@ -1,10 +1,13 @@
 """Validate built package metadata and reject unsafe archive member names.
 
 Hard checks stop the build: package identity bound to the git catalog
-(`packages/<pkgbase>/.SRCINFO` pkgname/version/arch and declared
-provides/conflicts/replaces), archive member safety, setuid/setgid and
-world-writable members, undeclared install scriptlets, symlink escapes,
-ELF architecture, zstd integrity, `pacman -Qip`, and declared
+(`packages/<pkgbase>/.SRCINFO` pkgname/version/arch, declared
+provides/conflicts/replaces and depends/optdepends/groups/backup),
+archive member safety (no duplicate or non-canonical root members, no
+root-level payload, no merged-usr top-level dirs, no credential files),
+setuid/setgid and world-writable members, undeclared install scriptlets,
+symlink escapes, ELF architecture (unreadable or cap-skipped entry
+points fail closed), zstd integrity, `pacman -Qip`, and declared
 dependency resolution against the configured repositories (a dependency
 pacman cannot resolve makes the package uninstallable, however cleanly it
 built).  Advisory checks only print `::warning::` lines: package metadata
@@ -25,9 +28,17 @@ from pathlib import Path
 
 NAME = re.compile(r"^[A-Za-z0-9@._+-]+$")
 ELF_MAGIC = b"\x7fELF"
-MAX_ELF_INSPECTIONS = 64
+# Full-member retention (for readelf DT_NEEDED) is bounded, but the
+# architecture gate only needs the 64-byte ELF header: entry points
+# beyond the full-retention caps are header-inspected, never skipped,
+# so a legit -bin with many helpers or one huge usr/bin binary is
+# not refused for its size.  Only an entry point beyond the header
+# cap (or with an unreadable header) fails closed as uninspected.
+MAX_ELF_INSPECTIONS = 512
+MAX_ELF_HEADER_INSPECTIONS = 16384
 MAX_ELF_BYTES = 64 * 1024 * 1024
 MAX_ELF_TOTAL_BYTES = 512 * 1024 * 1024
+ELF_HEADER_BYTES = 64
 MAX_DESKTOP_BYTES = 1024 * 1024
 MAX_ADVISORY_LINES = 20
 MAX_NAMCAP_LINES = 20
@@ -45,7 +56,18 @@ def output(*args):
 
 
 def warn(message):
-    print(f"::warning::{message}")
+    """Print one GitHub Actions warning; artifact text cannot forge commands.
+
+    Member names, sonames and dependency strings are artifact-controlled,
+    so escape the workflow-command payload (% first, then CR/LF) and drop
+    any remaining control characters: the output is always exactly one
+    `::warning::` line, never a smuggled `::error::`/`::add-mask::`.
+    """
+    text = str(message).replace("%", "%25").replace("\r", "%0D") \
+        .replace("\n", "%0A")
+    text = "".join(char for char in text
+                   if char == "\t" or ord(char) >= 0x20 and ord(char) != 0x7F)
+    print(f"::warning::{text}")
 
 
 def warn_tool_once(tool, message):
@@ -81,45 +103,150 @@ def own_package_names():
     return set(own_package_versions())
 
 
-def own_package_versions():
-    """Map pkgname -> "pkgver-pkgrel" for packages this repository ships."""
+def own_package_versions(packages_dir=None):
+    """Map pkgname -> full "[epoch:]pkgver-pkgrel" this repository ships.
+
+    Uses the same .SRCINFO parser/spec as the catalog binding (epoch and
+    per-pkgname sections included) instead of a second, dumber parser.
+    In the intake preflight only the candidate package directory is
+    copied, so siblings are simply absent from the map there.
+    """
+    if packages_dir is None:
+        packages_dir = Path(__file__).resolve().parent.parent / "packages"
     versions = {}
-    packages_dir = Path(__file__).resolve().parent.parent / "packages"
-    for srcinfo in packages_dir.glob("*/.SRCINFO"):
-        pkgver = pkgrel = ""
-        names = []
-        for line in srcinfo.read_text(encoding="utf-8").splitlines():
-            key, sep, value = line.partition("=")
-            if not sep:
-                continue
-            key, value = key.strip(), value.strip()
-            if key == "pkgver":
-                pkgver = value
-            elif key == "pkgrel":
-                pkgrel = value
-            elif key == "pkgname" and value:
-                names.append(value)
-        for name in names:
-            versions[name] = f"{pkgver}-{pkgrel}" if pkgrel else pkgver
+    for srcinfo in sorted(Path(packages_dir).glob("*/.SRCINFO")):
+        parsed = parse_srcinfo(srcinfo.read_text(encoding="utf-8"),
+                               source=str(srcinfo))
+        for pkgname in parsed["packages"]:
+            # Deterministic on a duplicate pkgname across pkgbases: the
+            # first catalog directory in sorted order wins.
+            versions.setdefault(
+                pkgname, srcinfo_spec(parsed, pkgname)["version"])
     return versions
 
 
-def own_dependency_satisfied(dependency, own_versions):
-    """False only for an exact pin the sibling recipe does not match.
+def _take_segment(text, predicate):
+    end = 0
+    while end < len(text) and predicate(text[end]):
+        end += 1
+    return text[:end], text[end:]
 
-    An exact pin (omniroute-rust=$pkgver-$pkgrel) mismatching the
-    sibling recipe makes the pair uninstallable however cleanly both
-    build, so it must not be exempted blind. Other operators keep
-    the plain own-repo exemption (None).
+
+def _rpmvercmp(a, b):
+    """pacman/rpm segment comparison for one version component."""
+    if a == b:
+        return 0
+    while a or b:
+        a = a.lstrip("._+")
+        b = b.lstrip("._+")
+        # '~' sorts before everything, even the end of the string;
+        # '^' sorts after the end but before any further segment.
+        if a.startswith("~") or b.startswith("~"):
+            if not a.startswith("~"):
+                return 1
+            if not b.startswith("~"):
+                return -1
+            a, b = a[1:], b[1:]
+            continue
+        if a.startswith("^") or b.startswith("^"):
+            if not a:
+                return -1
+            if not b:
+                return 1
+            if not a.startswith("^"):
+                return 1
+            if not b.startswith("^"):
+                return -1
+            a, b = a[1:], b[1:]
+            continue
+        if not a or not b:
+            break
+        if a[0].isdigit():
+            segment_a, rest_a = _take_segment(a, str.isdigit)
+            segment_b, rest_b = _take_segment(b, str.isdigit)
+            if not segment_b:
+                return 1  # numeric segments sort after alpha segments
+            stripped_a = segment_a.lstrip("0")
+            stripped_b = segment_b.lstrip("0")
+            if len(stripped_a) != len(stripped_b):
+                return 1 if len(stripped_a) > len(stripped_b) else -1
+            if stripped_a != stripped_b:
+                return 1 if stripped_a > stripped_b else -1
+        else:
+            segment_a, rest_a = _take_segment(a, str.isalpha)
+            segment_b, rest_b = _take_segment(b, str.isalpha)
+            if not segment_b:
+                return -1
+            if segment_a != segment_b:
+                return 1 if segment_a > segment_b else -1
+        a, b = rest_a, rest_b
+    if not a and not b:
+        return 0
+    if not a:
+        return 1 if b[0].isalpha() else -1
+    return -1 if a[0].isalpha() else 1
+
+
+_VERSION = re.compile(
+    r"^(?:([0-9]+):)?([A-Za-z0-9][A-Za-z0-9._+~^]*)(?:-([0-9][0-9.]*))?$")
+
+
+def vercmp(a, b):
+    """Compare two Arch versions "[epoch:]pkgver[-pkgrel]"; -1/0/1.
+
+    A missing pkgrel compares only when both sides carry one, matching
+    dependency semantics (`foo=1.2.3` is satisfied by `1.2.3-30`).
+    Raises ValueError on a malformed version.
     """
-    match = re.fullmatch(r"([A-Za-z0-9@._+-]+)=(.+)", dependency.strip())
+    parsed = []
+    for version in (a, b):
+        match = _VERSION.fullmatch(str(version).strip())
+        if not match:
+            raise ValueError(f"malformed version {version!r}")
+        epoch, pkgver, pkgrel = match.groups()
+        parsed.append((int(epoch or 0), pkgver, pkgrel))
+    (epoch_a, pkgver_a, pkgrel_a), (epoch_b, pkgver_b, pkgrel_b) = parsed
+    if epoch_a != epoch_b:
+        return 1 if epoch_a > epoch_b else -1
+    result = _rpmvercmp(pkgver_a, pkgver_b)
+    if result or not pkgrel_a or not pkgrel_b:
+        return result
+    return _rpmvercmp(pkgrel_a, pkgrel_b)
+
+
+_DEPENDENCY = re.compile(
+    r"^([A-Za-z0-9@._+-]+)\s*(>=|<=|>|<|=)?\s*(\S+)?$")
+
+
+def own_dependency_satisfied(dependency, own_versions):
+    """True/False when a sibling recipe decides the constraint, else None.
+
+    Every operator is evaluated against the sibling's full
+    epoch:pkgver-pkgrel (spaces around the operator included): a GUI
+    pinning `omniroute-rust=1.2.3-30`, requiring `>=99`, or capping
+    `<0.1` against a sibling that ships something else is an
+    uninstallable pair and must not be exempted blind.  None means the
+    name is not a sibling, so the caller applies its other rules.  A
+    malformed constraint on a sibling name is False (fail closed).
+    """
+    match = _DEPENDENCY.fullmatch(str(dependency).strip())
     if not match:
+        name = dependency_name(str(dependency))
+        return False if name in (own_versions or {}) else None
+    name, operator, wanted = match.groups()
+    sibling = (own_versions or {}).get(name)
+    if sibling is None:
         return None
-    name, wanted = match.groups()
-    sibling = own_versions.get(name)
-    if not sibling:
-        return None
-    return sibling == wanted.strip()
+    if not operator:
+        return not wanted  # bare sibling name; trailing junk is malformed
+    if not wanted:
+        return False
+    try:
+        result = vercmp(sibling, wanted)
+    except ValueError:
+        return False
+    return {"=": result == 0, ">=": result >= 0, ">": result > 0,
+            "<=": result <= 0, "<": result < 0}[operator]
 
 
 # --- catalog allowlist ---------------------------------------------------
@@ -130,11 +257,21 @@ def own_dependency_satisfied(dependency, own_versions):
 # the real catalog so they cannot drift apart silently.
 PKGVER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~^]*$")
 PKGREL = re.compile(r"^[0-9][0-9.]*$")
-# makepkg auto-generates soname provides (libfoo.so=1-64); those are the
-# only provides an artifact may carry beyond the .SRCINFO declaration.
-SONAME_PROVIDES = re.compile(r"^[A-Za-z0-9._+-]+\.so(\.[0-9]+)*(=[^ \t]+)?$")
+# makepkg auto-generates soname provides/depends (libfoo.so=1-64); those
+# are the only provides/depends an artifact may carry beyond the .SRCINFO
+# declaration, and a provide is only honoured when the payload actually
+# ships that library (see _soname_provide_backed).  The version charset
+# is pacman's, so `libssl.so=>=999` or `evil.so=1;rm` never parse.
+SONAME_PROVIDES = re.compile(
+    r"^([A-Za-z0-9._+-]+\.so(?:\.[0-9]+)*)"
+    r"(?:=([A-Za-z0-9._+~^]+(?:-(?:32|64))?))?$")
 # .PKGINFO key -> .SRCINFO key ("conflict" is singular in .PKGINFO).
 RELATIONS = {"provides": "provides", "conflict": "conflicts", "replaces": "replaces"}
+# .PKGINFO key -> .SRCINFO key for the metadata bound exactly to git:
+# an artifact may not pull undeclared dependencies, join undeclared
+# groups, or mark undeclared paths as backup= config.
+BOUND_METADATA = {"depend": "depends", "optdepend": "optdepends",
+                  "group": "groups", "backup": "backup"}
 # The one legitimate setuid file in the catalog: Chromium's sandbox
 # helper, chmod 4755 in packages/ungoogled-chromium-bin/PKGBUILD.  Any
 # other setuid/setgid regular file is rejected; adding an exception is a
@@ -183,16 +320,44 @@ def _srcinfo_scalar(parsed, pkgname, key):
 
 
 def _srcinfo_values(parsed, pkgname, key, arch=None):
+    """Union of global/per-package/arch values (the allowed set)."""
     keys = [key] + ([f"{key}_{arch}"] if arch else
                     [name for name in list(parsed["global"])
                      + list(parsed["packages"].get(pkgname, {}))
                      if name.startswith(key + "_")])
+    if arch == "any":
+        # Built on x86_64, makepkg may merge depends_x86_64 into an
+        # arch=any artifact; allow it (but do not require it below).
+        keys.append(f"{key}_x86_64")
     result = []
     for name in keys:
         for scope in (parsed["global"], parsed["packages"].get(pkgname, {})):
             for value in scope.get(name, []):
                 if value not in result:
                     result.append(value)
+    return result
+
+
+def _srcinfo_effective_values(parsed, pkgname, key, arch=None):
+    """Values makepkg actually puts in this pkgname's .PKGINFO.
+
+    Split-package override semantics: a per-pkgname section value
+    replaces the global value for that key (depends=(a b) globally
+    plus depends=(c) in package_foo() ships only c), it does not
+    union with it.  Arch variants merge on top of the base key.
+    """
+    section = parsed["packages"].get(pkgname, {})
+    result = []
+    variants = [key]
+    if arch and arch != "any":
+        variants.append(f"{key}_{arch}")
+    for name in variants:
+        values = section.get(name)
+        if values is None:
+            values = parsed["global"].get(name, [])
+        for value in values:
+            if value not in result:
+                result.append(value)
     return result
 
 
@@ -206,6 +371,8 @@ def srcinfo_spec(parsed, pkgname, arch=None):
     arches = _srcinfo_values(parsed, pkgname, "arch")
     if epoch is not None and not epoch.isdigit():
         raise ValueError(f"{pkgname}: invalid epoch {epoch!r}")
+    if epoch is not None and int(epoch) == 0:
+        epoch = None  # makepkg omits epoch 0 from the artifact version
     if not pkgver or not PKGVER.fullmatch(pkgver):
         raise ValueError(f"{pkgname}: missing or invalid pkgver {pkgver!r}")
     if not pkgrel or not PKGREL.fullmatch(pkgrel):
@@ -220,6 +387,19 @@ def srcinfo_spec(parsed, pkgname, arch=None):
         "arch": arches,
         "relations": {srcinfo_key: _srcinfo_values(parsed, pkgname, srcinfo_key, arch)
                       for srcinfo_key in RELATIONS.values()},
+        # Bound metadata (depends/optdepends/groups/backup), arch-aware
+        # like relations: check_artifact_against_spec holds the artifact
+        # to exactly these values, modulo makepkg soname depends.
+        # Effective (override-aware) values must all be present;
+        # the union is what may be present.  Keeping both is what
+        # lets a split override ship only its own depends while an
+        # artifact-only depend is still rejected.
+        **{srcinfo_key: _srcinfo_effective_values(
+               parsed, pkgname, srcinfo_key, arch)
+           for srcinfo_key in BOUND_METADATA.values()},
+        **{f"{srcinfo_key}_allowed": _srcinfo_values(
+               parsed, pkgname, srcinfo_key, arch)
+           for srcinfo_key in BOUND_METADATA.values()},
         "install": _srcinfo_scalar(parsed, pkgname, "install"),
         "changelog": _srcinfo_scalar(parsed, pkgname, "changelog"),
     }
@@ -245,8 +425,48 @@ def catalog_srcinfo(expected_pkgbase):
     return parsed
 
 
-def check_artifact_against_spec(metadata, spec, filename):
-    """Deterministic identity/relation errors for one artifact (pure)."""
+def _soname_provide_backed(value, payload_files):
+    """True when an undeclared soname provide is backed by a shipped library.
+
+    makepkg generates `libfoo.so=1-64` from a shipped `libfoo.so.1*`
+    under a library root.  A claim with no such payload member (the
+    `libssl.so=999` dependency-hijack shape), or one "backed" only by a
+    file under usr/share/doc, is not honoured.  payload_files=None means
+    the caller supplied no payload evidence: fail closed.
+    """
+    match = SONAME_PROVIDES.fullmatch(value)
+    if not match or payload_files is None:
+        return False
+    soname, version = match.groups()
+    wanted = {soname}
+    if version:
+        bare = re.sub(r"-(?:32|64)$", "", version)
+        wanted.add(f"{soname}.{bare}")
+        prefix = f"{soname}.{bare}."
+    else:
+        prefix = soname + "."
+    for path in payload_files:
+        normalized = normalize_member_path(path)
+        if not normalized:
+            continue
+        base = posixpath.basename(normalized)
+        if base not in wanted and not base.startswith(prefix):
+            continue
+        if normalized.startswith(("usr/lib/", "usr/lib32/", "opt/")) \
+                or "/lib/" in f"/{normalized}" \
+                or "/lib32/" in f"/{normalized}" \
+                or "/lib64/" in f"/{normalized}":
+            return True
+    return False
+
+
+def check_artifact_against_spec(metadata, spec, filename, payload_files=None):
+    """Deterministic identity/relation errors for one artifact (pure).
+
+    payload_files is the shipped file+link paths, used only to decide
+    whether an undeclared makepkg soname provide is backed by a real
+    library in the payload; without it such a provide is rejected.
+    """
     errors = []
 
     def single(key):
@@ -271,32 +491,170 @@ def check_artifact_against_spec(metadata, spec, filename):
         for value in metadata.get(pkginfo_key, []):
             if value in allowed:
                 continue
-            if pkginfo_key == "provides" and SONAME_PROVIDES.fullmatch(value):
-                continue  # makepkg-generated soname provides
+            if pkginfo_key == "provides" \
+                    and _soname_provide_backed(value, payload_files):
+                continue  # makepkg-generated, payload-backed soname provide
             errors.append(
                 f"undeclared {srcinfo_key} {value!r}: not in "
                 f"packages/{spec['pkgbase']}/.SRCINFO "
                 f"(declared: {sorted(allowed)}); artifact-only relations "
                 "are never signed")
+    # depends/optdepends/groups/backup are bound to .SRCINFO exactly:
+    # identity alone would let a matching artifact pull arbitrary
+    # dependencies (including sibling scriptlets), join install groups
+    # or mark arbitrary paths as backup= config at install time.  The
+    # one legitimate artifact-only addition is a makepkg-generated
+    # soname depend (libfoo.so=1-64); declared depends must all be
+    # present, so a dropped dependency is caught too.  A spec without
+    # a bound key (hand-built by an older caller) skips that key;
+    # srcinfo_spec always supplies all four.
+    for pkginfo_key, srcinfo_key in BOUND_METADATA.items():
+        declared = spec.get(srcinfo_key)
+        if declared is None:
+            continue
+        actual = list(metadata.get(pkginfo_key, []))
+        allowed = spec.get(f"{srcinfo_key}_allowed", declared)
+        if len(actual) != len(set(actual)):
+            errors.append(f"duplicate .PKGINFO {pkginfo_key} entries "
+                          f"{sorted(actual)}; makepkg never emits duplicates")
+        for value in actual:
+            if value in allowed:
+                continue
+            if pkginfo_key == "depend" and SONAME_PROVIDES.fullmatch(value):
+                continue  # makepkg-generated soname depend
+            errors.append(
+                f"undeclared {srcinfo_key} {value!r}: not in "
+                f"packages/{spec['pkgbase']}/.SRCINFO "
+                f"(declared: {sorted(allowed)}); artifact-only "
+                f"{srcinfo_key} are never signed")
+        for value in declared:
+            if value not in actual:
+                errors.append(
+                    f"declared {srcinfo_key} {value!r} from "
+                    f"packages/{spec['pkgbase']}/.SRCINFO is missing from "
+                    "the artifact .PKGINFO")
     return errors
 
 
-def check_root_members(members, spec):
-    """Only declared scriptlets/changelogs may ride at the archive root."""
+def normalize_member_path(name):
+    """Canonical archive member path, or None when it escapes the root.
+
+    Collapses the variants makepkg never emits but a crafted archive
+    can (``./``, ``.//``, ``a/./b``, trailing ``/``) so every check
+    sees one spelling per member; ``..`` and absolute paths have no
+    canonical in-package form.
+    """
+    text = str(name)
+    if text.startswith("/"):
+        return None
+    parts = []
+    for part in text.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            return None
+        parts.append(part)
+    return "/".join(parts)
+
+
+# Root dotfiles makepkg emits; .INSTALL/.CHANGELOG join only when the
+# recipe declares install=/changelog=.
+ROOT_DOTFILES = ROOT_MEMBERS | {".INSTALL", ".CHANGELOG"}
+# Top-level directories a package may install into.  bin/sbin/lib/lib64
+# are merged-usr symlinks on Arch (shipping through them is a conflict
+# or a write-through), and anything else at the root is payload policy
+# the catalog never uses.
+ALLOWED_TOP_LEVEL = {"usr", "etc", "var", "opt", "boot", "srv", "home",
+                     "root", "tmp", "run"}
+# Credential files no catalog package may ship or overwrite.
+SENSITIVE_PATHS = {"etc/shadow", "etc/gshadow", "etc/passwd",
+                   "etc/group", "etc/sudoers"}
+
+
+def check_root_members(members, spec, payload=None):
+    """Member-list policy: duplicates, root members, payload paths (pure).
+
+    Only declared scriptlets/changelogs may ride at the archive root,
+    root dotfiles must be regular files (payload, when supplied, says
+    which members are links/dirs/special), duplicate members under any
+    spelling are rejected, and payload paths stay inside the allowed
+    top-level directories away from credential files.
+    """
     errors = []
-    roots = {path.removeprefix("./").rstrip("/") for path in members
-             if "/" not in path.removeprefix("./").rstrip("/")}
     allowed = set(ROOT_MEMBERS)
     if spec["install"]:
         allowed.add(".INSTALL")
     if spec["changelog"]:
         allowed.add(".CHANGELOG")
-    for member in sorted(roots):
-        if member.startswith(".") and member not in allowed:
+    normalized = []
+    for member in members:
+        path = normalize_member_path(member)
+        if path is None:
+            errors.append(f"unsafe archive member path {member!r}")
+            continue
+        if path:
+            normalized.append(path)
+    seen, duplicates = set(), []
+    for path in normalized:
+        if path in seen and path not in duplicates:
+            duplicates.append(path)
+        seen.add(path)
+    for path in sorted(duplicates):
+        errors.append(
+            f"duplicate archive member {path!r}; which copy pacman "
+            "would extract is not something a signing gate guesses at")
+    roots = {path for path in normalized if "/" not in path}
+    for path in sorted(set(normalized)):
+        top, _, _ = path.partition("/")
+        if "/" not in path:
+            if path.startswith("."):
+                if path not in allowed:
+                    errors.append(
+                        f"undeclared root member {path!r} in artifact "
+                        f"(allowed: {sorted(allowed)}); an .INSTALL "
+                        "scriptlet must be declared with install= in "
+                        "the recipe/.SRCINFO")
+            elif path not in ALLOWED_TOP_LEVEL:
+                errors.append(
+                    f"root-level payload member {path!r} in artifact; "
+                    "packages install under "
+                    f"{sorted(ALLOWED_TOP_LEVEL)}, never at the root")
+            continue
+        if top not in ALLOWED_TOP_LEVEL:
             errors.append(
-                f"undeclared root member {member!r} in artifact "
-                f"(allowed: {sorted(allowed)}); an .INSTALL scriptlet "
-                "must be declared with install= in the recipe/.SRCINFO")
+                f"payload member {path!r} installs under top-level "
+                f"{top!r}, outside the allowed {sorted(ALLOWED_TOP_LEVEL)} "
+                "(bin/sbin/lib/lib64 are merged-usr symlinks on Arch)")
+        if posixpath.basename(path) in ROOT_DOTFILES:
+            errors.append(
+                f"package metadata member {path!r} below the archive "
+                "root; .PKGINFO/.INSTALL/.MTREE/.BUILDINFO/.CHANGELOG "
+                "only ever ride at the root")
+        if path in SENSITIVE_PATHS:
+            errors.append(
+                f"payload member {path!r} is a system credential file; "
+                "no catalog package ships or overwrites it")
+    if payload is not None:
+        links = {normalize_member_path(path)
+                 for path in payload.get("links", [])}
+        regular = {normalize_member_path(path)
+                   for path in payload.get("files", [])}
+        for path in sorted(roots & regular):
+            if not path.startswith("."):
+                errors.append(
+                    f"root-level payload file {path!r} in artifact; "
+                    "packages install under "
+                    f"{sorted(ALLOWED_TOP_LEVEL)}, never at the root")
+        for path in sorted(roots & ROOT_DOTFILES):
+            if path in links:
+                errors.append(
+                    f"root member {path!r} is a symlink/hardlink, not a "
+                    "regular file; scriptlets and metadata must be the "
+                    "regular files makepkg emits")
+            elif path not in regular:
+                errors.append(
+                    f"root member {path!r} is not a regular file in "
+                    "the payload scan")
     if spec["install"] and ".INSTALL" not in roots:
         errors.append(f".SRCINFO declares install={spec['install']} but the "
                       "artifact has no .INSTALL member")
@@ -308,9 +666,12 @@ def check_root_members(members, spec):
 def unsafe_mode_entries(payload, pkgbase, pkgname):
     """Setuid/setgid files and world-writable members (pure).
 
-    World-writable sticky directories (1777, the /tmp pattern) are the
-    one legitimate exception; setgid directories are left alone, setuid
-    or setgid regular files are not, apart from SETUID_ALLOWLIST.
+    World-writable sticky directories are legitimate only as the /tmp
+    pattern itself (tmp, var/tmp): a sticky world-writable usr/bin
+    still lets anyone create new executables in a PATH directory, so
+    everywhere else it is the same error as non-sticky.  Setgid
+    directories are left alone; setuid/setgid regular files are not,
+    apart from SETUID_ALLOWLIST.
     """
     errors = []
     for name, mode, kind in (payload or {}).get("modes", []):
@@ -320,7 +681,8 @@ def unsafe_mode_entries(payload, pkgbase, pkgname):
                 continue
             errors.append(f"setuid/setgid file {name} (mode {mode:04o}) is "
                           "not in the catalog setuid allowlist")
-        if mode & 0o002 and not (kind == "dir" and mode & 0o1000):
+        if mode & 0o002 and not (kind == "dir" and mode & 0o1000
+                                 and name in {"tmp", "var/tmp"}):
             errors.append(f"world-writable {kind} {name} (mode {mode:04o})")
     for name in (payload or {}).get("special", []):
         errors.append(f"special file member {name} (device/fifo) must not "
@@ -336,7 +698,9 @@ def fail_with_evidence(message, evidence):
     print(json.dumps(bundle, indent=2, sort_keys=True, default=str),
           file=sys.stderr)
     print("EVIDENCE_BUNDLE_END", file=sys.stderr)
-    raise SystemExit(message)
+    # The message reaches the log as-is; artifact-controlled text in it
+    # must not be able to start a forged workflow-command line.
+    raise SystemExit(" ".join(str(message).splitlines()))
 
 
 def pacman_resolves(dependency):
@@ -368,13 +732,47 @@ def verify_dependencies(dependencies, own_packages=None, own_versions=None):
     missing = []
     for dependency in unsatisfied:
         name = dependency_name(dependency)
-        if name in own_packages and own_versions is not None:
-            if own_dependency_satisfied(dependency, own_versions) is False:
-                unavailable.append(
-                    f"{dependency} (sibling recipe ships {own_versions[name]})")
+        versioned = bool(re.search(r"[<>=]", dependency))
+        if dependency.lstrip().startswith("-"):
+            # Never hand an artifact-controlled option to pacman.
+            unavailable.append(dependency)
+            continue
+        if name in own_packages:
+            satisfied = own_dependency_satisfied(
+                dependency, own_versions or {})
+            if satisfied is True:
+                warn("declared dependency is provided outside the "
+                     f"configured repositories: {dependency}")
                 continue
-        if name in own_packages or name in EXTERNAL_DEPENDENCIES:
-            print(f"::warning::declared dependency is provided outside the configured repositories: {dependency}")
+            if satisfied is False:
+                unavailable.append(
+                    f"{dependency} (sibling recipe ships "
+                    f"{(own_versions or {}).get(name)})")
+                continue
+            # Own name but no sibling version to check against (the
+            # caller named the package without its recipe): a bare
+            # name is exempt, a version constraint is unverifiable
+            # and fails closed instead of waving through.
+            if versioned:
+                unavailable.append(
+                    f"{dependency} (own-repo dependency with no sibling "
+                    "recipe version available to verify it against)")
+                continue
+            warn("declared dependency is provided outside the "
+                 f"configured repositories: {dependency}")
+            continue
+        if name in EXTERNAL_DEPENDENCIES:
+            if versioned:
+                # The external allowlist carries no version data, so a
+                # constraint on it cannot be verified; catalog entries
+                # are bare names.  Fail closed rather than exempt any
+                # version (`aria2-next-bin>=999`).
+                unavailable.append(
+                    f"{dependency} (versioned dependency on external "
+                    "allowlist entry with no version to verify against)")
+                continue
+            warn("declared dependency is provided outside the "
+                 f"configured repositories: {dependency}")
         elif pacman_resolves(dependency):
             missing.append(dependency)
         else:
@@ -395,6 +793,27 @@ def is_entry_point_member(name):
 def is_elf(head):
     """True when the first bytes of a member are the ELF magic number."""
     return bytes(head[: len(ELF_MAGIC)]) == ELF_MAGIC
+
+
+ELF_MACHINES = {3: "Intel 80386", 20: "PowerPC", 21: "PowerPC64",
+                40: "ARM", 62: "Advanced Micro Devices X86-64",
+                183: "AArch64", 243: "RISC-V"}
+
+
+def parse_elf_machine(head):
+    """Machine name from the ELF header alone (e_machine at offset 18).
+
+    This is what lets entry points of any size/count be
+    architecture-checked from a streamed 64-byte header instead of
+    retaining whole members up to a cap and refusing the rest.
+    """
+    if len(head) < 20 or not is_elf(head):
+        return ""
+    endian = "little" if head[5] == 1 else "big" if head[5] == 2 else None
+    if endian is None:
+        return ""
+    machine = int.from_bytes(head[18:20], endian)
+    return ELF_MACHINES.get(machine, f"ELF machine {machine}")
 
 
 def parse_readelf_machine(text):
@@ -537,22 +956,38 @@ def scan_stream(stream):
         "files": [],
         "dirs": [],
         "links": [],
+        "link_targets": [],
         "elves": [],
         "elf_bytes": 0,
         "elf_skipped": 0,
+        "elf_skipped_entry_points": 0,
+        "elf_header_only": [],
         "desktop": [],
         "modes": [],
         "special": [],
     }
+    retained_full = {True: 0, False: 0}
+    retained_entry = 0
     with tarfile.open(fileobj=stream, mode="r|") as archive:
         for member in archive:
-            name = member.name.removeprefix("./").rstrip("/")
+            # One canonical spelling per member, so `.//.INSTALL` and
+            # `././.INSTALL` are the root member they claim to be.
+            # Escaping names keep their raw form for the member-list
+            # check to reject; they never match a canonical path here.
+            name = normalize_member_path(member.name)
+            if name is None:
+                name = member.name
+            if not name:
+                continue  # the "./" root directory entry itself
             if member.isdir():
                 payload["dirs"].append(name)
                 payload["modes"].append((name, member.mode, "dir"))
                 continue
             if member.issym() or member.islnk():
                 payload["links"].append(name)
+                payload["link_targets"].append(
+                    (name, member.linkname,
+                     "hardlink" if member.islnk() else "symlink"))
                 continue
             if not member.isreg():
                 payload["special"].append(name)
@@ -562,19 +997,32 @@ def scan_stream(stream):
             handle = archive.extractfile(member)
             if handle is None:
                 continue
-            head = handle.read(len(ELF_MAGIC))
+            head = handle.read(ELF_HEADER_BYTES)
             if is_elf(head):
                 entry_point = is_entry_point_member(name)
-                retained = sum(1 for item in payload["elves"] if item[2] == entry_point)
-                if retained >= MAX_ELF_INSPECTIONS or payload["elf_bytes"] >= MAX_ELF_TOTAL_BYTES:
+                retained = retained_full[entry_point]
+                header_retained = retained_entry
+                if member.size <= MAX_ELF_BYTES \
+                        and retained < MAX_ELF_INSPECTIONS \
+                        and payload["elf_bytes"] + member.size \
+                        <= MAX_ELF_TOTAL_BYTES:
+                    data = head + handle.read(MAX_ELF_BYTES)
+                    payload["elf_bytes"] += len(data)
+                    retained_full[entry_point] += 1
+                    retained_entry += 1 if entry_point else 0
+                    payload["elves"].append((name, data, entry_point))
+                elif entry_point \
+                        and header_retained < MAX_ELF_HEADER_INSPECTIONS:
+                    # Too large/many to retain whole: the streamed
+                    # header still proves the architecture.
+                    retained_entry += 1
+                    payload["elves"].append((name, head, entry_point))
+                    payload["elf_header_only"].append(name)
+                else:
                     payload["elf_skipped"] += 1
+                    if entry_point:
+                        payload["elf_skipped_entry_points"] += 1
                     continue
-                data = head + handle.read(MAX_ELF_BYTES)
-                if handle.read(1):
-                    payload["elf_skipped"] += 1
-                    continue
-                payload["elf_bytes"] += len(data)
-                payload["elves"].append((name, data, entry_point))
             elif name.startswith(APPLICATIONS_ROOT) and name.endswith(".desktop"):
                 text = head + handle.read(MAX_DESKTOP_BYTES)
                 payload["desktop"].append((name, text.decode("utf-8", "replace")))
@@ -610,41 +1058,71 @@ def readelf_needed(path):
 
 
 def inspect_elfs(payload):
-    """Extract inspected ELF members to a temp dir and read their header facts."""
+    """Header facts for every retained ELF; readelf adds DT_NEEDED.
+
+    Machine comes from the ELF header itself, so header-only entry
+    points (too large/many to retain whole) are still inspected and
+    a missing readelf no longer blinds the architecture gate.
+    """
     if not payload or not payload["elves"]:
         return []
-    if not has_tool("readelf"):
-        warn_tool_once("readelf", "readelf is not installed; skipping ELF inspection")
-        return []
+    header_only = set(payload.get("elf_header_only", []))
     facts = []
     with tempfile.TemporaryDirectory() as workdir:
         for index, (name, data, entry_point) in enumerate(payload["elves"]):
-            member = Path(workdir) / f"member-{index}.elf"
-            member.write_bytes(data)
-            facts.append(
-                {
-                    "member": name,
-                    "entry_point": entry_point,
-                    "machine": readelf_machine(member),
-                    "needed": readelf_needed(member),
-                }
-            )
+            machine = parse_elf_machine(data)
+            needed = []
+            if name not in header_only and has_tool("readelf"):
+                member = Path(workdir) / f"member-{index}.elf"
+                member.write_bytes(data)
+                machine = machine or readelf_machine(member)
+                needed = readelf_needed(member)
+            facts.append({"member": name, "entry_point": entry_point,
+                          "machine": machine, "needed": needed})
     return facts
 
 
 def enforce_elf_architecture(package, payload, facts, arch):
-    """HARD: every inspected ELF must match the package architecture."""
-    if payload is not None and payload["elf_skipped"]:
-        warn(
-            f"{package.name}: inspected {len(facts)} ELF member(s) and skipped "
-            f"{payload['elf_skipped']} more"
-        )
+    """HARD: every entry-point ELF must provably match the package arch.
+
+    Fail closed, never warn-and-pass, on the entry points: an unreadable
+    machine, a missing inspection fact (e.g. no readelf), or an entry
+    point skipped by the inspection caps is an error, because padding
+    with benign ELFs must not push a foreign-arch binary past the gate.
+    Bundled non-entry ELFs keep the advisory warning.
+    """
+    payload = payload or {}
+    skipped = payload.get("elf_skipped", 0)
+    skipped_entry = payload.get("elf_skipped_entry_points", 0)
     if arch not in ARCH_MACHINES:
+        if skipped:
+            warn(
+                f"{package.name}: inspected {len(facts)} ELF member(s) and "
+                f"skipped {skipped} more"
+            )
         return
+    if skipped_entry:
+        raise SystemExit(
+            f"{package.name}: {skipped_entry} entry-point ELF member(s) "
+            "exceeded the inspection caps and were not architecture-"
+            "checked; refusing to validate entry points blind")
+    if skipped:
+        warn(
+            f"{package.name}: inspected {len(facts)} ELF member(s) and "
+            f"skipped {skipped} bundled member(s)"
+        )
     failing, bundled = [], []
+    inspected = {fact["member"] for fact in facts}
+    for name, _data, entry_point in payload.get("elves", []):
+        if entry_point and name not in inspected:
+            failing.append(f"{name} (not inspected)")
     for fact in facts:
         if not fact["machine"]:
-            warn(f"{package.name}: could not read the ELF header of {fact['member']}")
+            if fact["entry_point"]:
+                failing.append(f"{fact['member']} (unreadable ELF header)")
+            else:
+                warn(f"{package.name}: could not read the ELF header of "
+                     f"{fact['member']}")
             continue
         if elf_matches_arch(fact["machine"], arch):
             continue
@@ -740,6 +1218,43 @@ def report_namcap(package):
         warn(f"namcap: {len(lines) - MAX_NAMCAP_LINES} further line(s) omitted")
 
 
+def check_link_targets(payload, members):
+    """Structured link-escape check from the tar scan (pure).
+
+    Returns (errors, warnings).  Uses member.linkname recorded by
+    scan_stream instead of parsing `bsdtar -tvf` human text, where a
+    member name containing spaces or " -> " misparsed.  Hardlink
+    targets are archive member names; symlink targets resolve against
+    the link's directory.  Absolute symlinks must land inside the
+    package contents, as before.
+    """
+    errors, warnings = [], []
+    installed = {normalize_member_path(path) for path in members}
+    installed.discard(None)
+    for member_path, target, kind in (payload or {}).get("link_targets", []):
+        if kind == "hardlink":
+            normalized = normalize_member_path(target)
+            if normalized is None or normalized not in installed:
+                errors.append(
+                    f"hardlink target leaves the package contents: "
+                    f"{member_path} -> {target}")
+            continue
+        if target.startswith("/"):
+            if posixpath.normpath(target).lstrip("/") not in installed:
+                errors.append(
+                    f"link target leaves the package contents: "
+                    f"{member_path} -> {target}")
+            else:
+                warnings.append(
+                    f"absolute symlink inside the package: "
+                    f"{member_path} -> {target}")
+            continue
+        resolved = posixpath.normpath(
+            posixpath.join(posixpath.dirname(member_path), target))
+        if resolved == ".." or resolved.startswith("../"):
+            errors.append(f"unsafe link target: {member_path} -> {target}")
+    return errors, warnings
+
 
 def main():
     args = sys.argv[2:]
@@ -791,47 +1306,36 @@ def main():
         seen_files.add(package.name)
         spec = srcinfo_spec(parsed, name, arch=arch)
         evidence["spec"] = spec
-        errors = check_artifact_against_spec(metadata, spec, package.name)
-        if errors:
-            fail_with_evidence(
-                f"artifact does not match the git catalog allowlist: "
-                + "; ".join(errors), evidence)
         members = output("bsdtar", "-tf", str(package)).splitlines()
         if not members or any(
             path.startswith("/") or ".." in Path(path.removeprefix("./")).parts for path in members
         ):
             fail_with_evidence(f"unsafe archive member path in {package.name}",
                                {**evidence, "members": members})
-        errors = check_root_members(members, spec)
-        if errors:
-            fail_with_evidence("; ".join(errors),
-                               {**evidence, "members": members})
-        installed = {path.removeprefix("./").rstrip("/") for path in members}
-        listing = output("bsdtar", "-tvf", str(package)).splitlines()
-        for line in listing:
-            if " -> " in line:
-                member, target = line.rsplit(" -> ", 1)
-            elif " link to " in line:
-                member, target = line.rsplit(" link to ", 1)
-            else:
-                continue
-            member_path = member.split()[-1].removeprefix("./")
-            if target.startswith("/"):
-                if posixpath.normpath(target).lstrip("/") not in installed:
-                    fail_with_evidence(
-                        f"link target leaves the package contents in "
-                        f"{package.name}: {member_path} -> {target}", evidence)
-                print(f"::warning::absolute symlink inside the package: {member_path} -> {target}")
-                continue
-            resolved = posixpath.normpath(posixpath.join(posixpath.dirname(member_path), target))
-            if resolved == ".." or resolved.startswith("../"):
-                fail_with_evidence(
-                    f"unsafe link target in {package.name}: {target}", evidence)
+        # Scan before the spec/member checks: soname-provides backing,
+        # root-member types and link targets all need the payload, and
+        # an unreadable payload fails closed before anything is signed.
         payload = scan_payload(package)
         if payload is None:
             fail_with_evidence(
                 f"could not inspect the payload of {package.name}; refusing "
                 "to validate modes/ELF architecture blind", evidence)
+        errors = check_artifact_against_spec(
+            metadata, spec, package.name,
+            payload_files=payload["files"] + payload["links"])
+        if errors:
+            fail_with_evidence(
+                f"artifact does not match the git catalog allowlist: "
+                + "; ".join(errors), evidence)
+        errors = check_root_members(members, spec, payload)
+        if errors:
+            fail_with_evidence("; ".join(errors),
+                               {**evidence, "members": members})
+        errors, link_warnings = check_link_targets(payload, members)
+        for message in link_warnings:
+            warn(message)
+        if errors:
+            fail_with_evidence("; ".join(errors), evidence)
         errors = unsafe_mode_entries(payload, expected, name)
         if errors:
             fail_with_evidence(
@@ -844,7 +1348,7 @@ def main():
         report_desktop_entries(package, payload)
         report_license(package, payload, metadata)
         report_namcap(package)
-        dependencies = [line.partition(" = ")[2] for line in info.splitlines() if line.startswith("depend = ")]
+        dependencies = list(metadata.get("depend", []))
         if check_dependencies and dependencies:
             verify_dependencies(dependencies)
         subprocess.run(["zstd", "-t", str(package)], check=True, capture_output=True)

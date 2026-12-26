@@ -1,35 +1,46 @@
 name: Test Python utilities
 
+# Path filters must cover everything the suite reads: a packages/-only
+# change is exactly what the catalog/metadata tests exist for, a
+# workers/ or docs/ change is what the prompt-rule tests guard, and
+# every workflow (not an enumerated subset that drifts) is parsed or
+# asserted by the workflow tests. Push and pull_request lists are
+# identical; test_pipeline_gates.py asserts they stay that way.
 on:
   push:
     branches: [main]
     paths:
       - 'scripts/**'
-      - '.github/workflows/test-python.yml'
-      - '.github/workflows/package-intake.yml'
-      - '.github/workflows/build-publish.yml'
-      - '.github/workflows/update-aur.yml'
-      - '.github/workflows/daily-maintenance.yml'
-      - '.github/workflows/check-upstream-releases.yml'
-      - '.github/ISSUE_TEMPLATE/add-package.yml'
+      - 'packages/**'
+      - 'workers/**'
+      - 'docs/**'
+      - 'keys/**'
+      - '.github/workflows/**'
+      - '.github/ISSUE_TEMPLATE/**'
   pull_request:
     paths:
       - 'scripts/**'
-      - '.github/workflows/test-python.yml'
-      - '.github/workflows/package-intake.yml'
-      - '.github/workflows/build-publish.yml'
-      - '.github/workflows/update-aur.yml'
-      - '.github/workflows/daily-maintenance.yml'
-      - '.github/workflows/check-upstream-releases.yml'
-      - '.github/ISSUE_TEMPLATE/add-package.yml'
+      - 'packages/**'
+      - 'workers/**'
+      - 'docs/**'
+      - 'keys/**'
+      - '.github/workflows/**'
+      - '.github/ISSUE_TEMPLATE/**'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Superseded pull-request runs are cancelled; main runs are not, so a
+# red main suite is never silently replaced by a newer push.
+concurrency:
+  group: test-python-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -38,6 +49,6 @@ jobs:
         with:
           python-version: '3.12'
       - name: Run Python tests
-        run: python -m unittest discover -s scripts/tests -p 'test_*.py'
+        run: python -m unittest discover -s scripts/tests -p 'test_*.py' -v
       - name: Compile Python scripts
         run: python -m compileall -q scripts

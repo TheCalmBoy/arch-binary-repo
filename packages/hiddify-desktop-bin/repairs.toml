@@ -1,0 +1,14 @@
+# Repairs this repository applies on top of the upstream recipe.
+# Re-applied automatically whenever an AUR refresh replaces the recipe.
+# An overlay entry copies overlay/<value> over the upstream file.
+# Remove an entry once upstream carries the same change.
+
+[[repair]]
+kind = "makedepends"
+value = "patchelf"
+reason = "package() strips insecure CI RUNPATHs with patchelf and hard-fails without it; the upstream recipe does not declare it"
+
+[[repair]]
+kind = "overlay"
+value = "hiddify-desktop-bin.install"
+reason = "hardened scriptlet: validated user/home, symlinked components refused, pre-4.1.1 data backed up only when known old, current data warned about and never moved on reinstall"

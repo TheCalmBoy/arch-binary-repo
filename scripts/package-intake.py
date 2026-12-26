@@ -26,7 +26,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._+-]{0,63}$")
 REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+# Bare release-asset filename. Debian-style ~ (foo_1.0~rc1_amd64.deb) and
+# @ (foo@1.0-linux.tar.gz) are legit GitHub asset names; both are safe in
+# the quoted renderer positions. Leading char stays alphanumeric so a
+# name can never read as a ~home expansion or an option.
+ASSET_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._+~-]{0,199}$")
 MAX_ASSET_BYTES = 512 * 1024 * 1024
+CHECKSUM_MANIFESTS = ("SHA256SUMS", "SHA256SUMS.txt", "sha256sums.txt",
+                      "checksums.txt", "checksums.sha256")
 
 
 NAMING_RULE = ("Naming rule: the -bin suffix is only for upstream-binary repacks; "
@@ -77,6 +84,10 @@ def llm_fallback_reasons(evidence):
     ranking = evidence.get("artifact_ranking") or {}
     if ranking.get("note"):
         reasons.append(ranking["note"])
+    arch = evidence.get("arch_package_evidence") or {}
+    if arch.get("relation_issues"):
+        reasons.append("upstream .PKGINFO relations were dropped or rejected: "
+                       + "; ".join(str(item) for item in arch["relation_issues"][:10]))
     elf = evidence.get("elf_evidence") or {}
     if elf.get("unresolved"):
         reasons.append("unresolved ELF sonames: " + ", ".join(
@@ -122,8 +133,16 @@ def build_router_payload(pkgbase, issue, run_id, attempt, evidence, files,
             "catalog_state": catalog_state,
             "diff": diff or "new package: files are the deterministic candidate recipe; no prior catalog entry",
             "validation_output": validation_output or [
-                f"asset SHA-256 verified: {evidence.get('asset_sha256', '')}",
-                f"verified asset URL: {evidence.get('asset_url', '')}",
+                # The hash is computed from the same download it would
+                # "verify"; only a matching upstream manifest earns the
+                # word verified. A manifest mismatch is a hard failure in
+                # prepare-github, before any recipe is written.
+                (f"asset SHA-256 verified against upstream checksum manifest "
+                 f"{evidence.get('release_checksum_manifest')}: {evidence.get('asset_sha256', '')}"
+                 if evidence.get("release_checksum_manifest") in CHECKSUM_MANIFESTS
+                 else f"asset SHA-256 recorded (no matching upstream checksum manifest): "
+                      f"{evidence.get('asset_sha256', '')}"),
+                f"asset URL: {evidence.get('asset_url', '')}",
             ],
             # Upstream/issue text already travels isolated inside
             # upstream_evidence.untrusted_text; the router re-wraps it.
@@ -213,34 +232,67 @@ def output(values):
             file.write(f"{key}={value}\n")
 
 
-def github_headers(accept="application/vnd.github+json"):
-    """Authenticate GitHub API calls: an anonymous runner shares 60 requests/hour."""
+def _is_github_api_url(url):
+    """Exact scheme+host check. A substring check would hand the token to
+    api.github.com.evil.example or evil.example/?api.github.com."""
+    parsed = urllib.parse.urlparse(str(url))
+    return parsed.scheme == "https" and parsed.hostname == "api.github.com"
+
+
+def github_headers(accept="application/vnd.github+json", url=None):
+    """Authenticate GitHub API calls: an anonymous runner shares 60 requests/hour.
+
+    The token is attached only for an exact https://api.github.com URL;
+    callers that pass no URL get no token.
+    """
     headers = {"Accept": accept, "User-Agent": "arch-binary-repo-intake/1"}
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
-    if token:
+    if token and url is not None and _is_github_api_url(url):
         headers["Authorization"] = f"Bearer {token}"
     return headers
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Never downgrade https to http, and never forward Authorization to a
+    host other than api.github.com across a redirect."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old = urllib.parse.urlparse(req.full_url)
+        new = urllib.parse.urlparse(newurl)
+        if old.scheme == "https" and new.scheme != "https":
+            raise urllib.error.URLError(f"refusing https downgrade redirect to {newurl!r}")
+        request = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if request is not None and not _is_github_api_url(newurl):
+            request.headers.pop("Authorization", None)
+            request.unredirected_hdrs.pop("Authorization", None)
+        return request
+
+
+def _urlopen(request, timeout):
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    return opener.open(request, timeout=timeout)
+
+
 def get_json(url):
-    request = urllib.request.Request(url, headers=github_headers())
-    with urllib.request.urlopen(request, timeout=30) as response:
+    request = urllib.request.Request(url, headers=github_headers(url=url))
+    with _urlopen(request, timeout=30) as response:
         return json.load(response)
 
 
 def get_excerpt(url, limit=12000):
-    headers = github_headers("text/plain") if "api.github.com" in url else {"User-Agent": "arch-binary-repo-intake/1"}
-    request = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(request, timeout=30) as response:
+    request = urllib.request.Request(url, headers=github_headers("text/plain", url=url))
+    with _urlopen(request, timeout=30) as response:
         return response.read(limit).decode("utf-8", errors="replace")
 
 
 def hash_asset(url, expected_size, destination):
     if expected_size < 1 or expected_size > MAX_ASSET_BYTES:
         raise SystemExit("release asset is empty or over the 512 MiB intake limit")
+    if urllib.parse.urlparse(str(url)).scheme != "https":
+        raise SystemExit("release asset URL is not https")
     request = urllib.request.Request(url, headers={"User-Agent": "arch-binary-repo-intake/1"})
     digest, count = hashlib.sha256(), 0
-    with urllib.request.urlopen(request, timeout=60) as response, open(destination, "wb") as output_file:
+    with _urlopen(request, timeout=60) as response, open(destination, "wb") as output_file:
         while chunk := response.read(1024 * 1024):
             count += len(chunk)
             if count > MAX_ASSET_BYTES:
@@ -250,6 +302,21 @@ def hash_asset(url, expected_size, destination):
     if count != expected_size:
         raise SystemExit("downloaded asset size did not match GitHub metadata")
     return digest.hexdigest()
+
+
+def checksum_manifest_status(manifest_text, asset_name, checksum):
+    """'matched', 'mismatch', or 'absent' for one asset in a SHA256SUMS text.
+
+    A manifest that names the asset with a different hash is the one real
+    integrity alarm available here; callers must treat it as failure, not
+    as "no manifest" and never as verified.
+    """
+    pattern = re.compile(r"([0-9a-fA-F]{64})\s+\*?" + re.escape(asset_name))
+    for line in str(manifest_text or "").splitlines():
+        entry = pattern.fullmatch(line.strip())
+        if entry:
+            return "matched" if entry.group(1).lower() == str(checksum).lower() else "mismatch"
+    return "absent"
 
 
 def bounded_command_output(args, limit, timeout_seconds=20):
@@ -298,6 +365,32 @@ def one_line(value):
     return " ".join(str(value).split())
 
 
+def _validate_recipe_inputs(pkgbase, version, repo, source_name, source, checksum):
+    """Fail closed on fields that are interpolated into PKGBUILD/.SRCINFO."""
+    if not NAME.fullmatch(str(pkgbase)):
+        raise ValueError(f"invalid pkgbase: {pkgbase!r}")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+]{0,99}", str(version)):
+        raise ValueError(f"invalid pkgver: {version!r}")
+    if not REPO.fullmatch(str(repo)):
+        raise ValueError(f"invalid repository: {repo!r}")
+    if not ASSET_NAME.fullmatch(str(source_name)):
+        raise ValueError(f"invalid source filename: {source_name!r}")
+    if not str(source) or re.search(r"[\s\x00-\x1f\x7f]", str(source)):
+        raise ValueError("invalid source (whitespace/control characters)")
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", str(checksum)):
+        raise ValueError("invalid sha256 checksum")
+
+
+def _launcher_link(launcher):
+    """ln line with both paths quoted; the name is never trusted raw."""
+    name = str(launcher.get("name", ""))
+    target = str(launcher.get("target", ""))
+    if not name or "/" in name or re.search(r"[\x00-\x1f\x7f]", name + target):
+        raise ValueError(f"invalid launcher: {launcher!r}")
+    return (f"  ln -sf {shell_quote(target)} "
+            f"\"$pkgdir\"/{shell_quote('usr/bin/' + name)}\n")
+
+
 def array_field(name, values):
     if not values:
         return ""
@@ -306,6 +399,88 @@ def array_field(name, values):
 
 def with_relation(values, item):
     return values if item in values else values + [item]
+
+
+# Upstream .PKGINFO is the least trusted input in the pipeline. Its relations
+# are never copied verbatim into a signed recipe: replaces is dropped
+# outright, provides/conflicts may only name the package itself, backup may
+# only name files actually in the payload, and every token must match the
+# package-name grammar. Anything dropped is recorded as a relation issue,
+# which triggers the LLM fallback instead of a silent deterministic accept.
+CORE_PACKAGE_NAMES = {
+    "pacman", "pacman-mirrorlist", "archlinux-keyring", "linux", "linux-lts",
+    "linux-zen", "linux-hardened", "systemd", "systemd-libs", "glibc",
+    "gcc-libs", "bash", "coreutils", "filesystem", "base", "base-devel",
+    "mkinitcpio", "grub", "sudo", "shadow", "util-linux", "openssl",
+    "curl", "ca-certificates", "dbus", "kmod", "e2fsprogs", "glib2",
+}
+_RELATION_TOKEN = re.compile(
+    r"^([A-Za-z0-9][A-Za-z0-9@._+-]{0,63})(?:(>=|<=|=|>|<)([A-Za-z0-9][A-Za-z0-9@._+:-]{0,99}))?$")
+_OPTDEPEND_TOKEN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9@._+-]{0,63})(?::\s*.+)?$")
+
+
+def _relation_name(value):
+    match = _RELATION_TOKEN.fullmatch(one_line(value))
+    return match.group(1) if match else None
+
+
+def validate_relations(metadata, pkgbase, payload_paths=(), validated_backup=()):
+    """Return (relations, issues): sanitised .PKGINFO relations for a recipe."""
+    upstream_name = one_line(metadata.get("pkgname") or "")
+    self_names = {name for name in (upstream_name, pkgbase) if NAME.fullmatch(name or "")}
+    issues = []
+    if upstream_name and not NAME.fullmatch(upstream_name):
+        issues.append(f"upstream pkgname {upstream_name!r} is not a valid package name")
+    relations = {}
+    for key, _, _ in RELATION_FIELDS:
+        values = [one_line(item) for item in metadata.get(key) or [] if one_line(item)]
+        kept = []
+        for value in values:
+            if key == "replaces":
+                name = _relation_name(value)
+                if name not in self_names:
+                    issues.append(
+                        f"dropped upstream replaces={value!r}"
+                        + (" (core package)" if name in CORE_PACKAGE_NAMES else ""))
+                continue
+            if key in ("provides", "conflict"):
+                name = _relation_name(value)
+                if name is None:
+                    issues.append(f"dropped invalid upstream {key}={value!r}")
+                elif name in CORE_PACKAGE_NAMES and name not in self_names:
+                    issues.append(f"rejected upstream {key} naming core package {name!r}")
+                elif name not in self_names:
+                    issues.append(f"dropped upstream {key}={value!r} (not the package itself)")
+                elif value not in kept:
+                    kept.append(value)
+                continue
+            if key == "backup":
+                path = value.lstrip("/")
+                if (path != value or ".." in Path(path).parts
+                        or re.search(r"[\s\x00-\x1f\x7f$`\"'\\]", path)):
+                    issues.append(f"dropped unsafe upstream backup={value!r}")
+                elif path in payload_paths or path in validated_backup:
+                    if path not in kept:
+                        kept.append(path)
+                else:
+                    issues.append(f"dropped upstream backup={value!r} (not in payload)")
+                continue
+            if key == "optdepends":
+                if _OPTDEPEND_TOKEN.fullmatch(value):
+                    if value not in kept:
+                        kept.append(value)
+                else:
+                    issues.append(f"dropped invalid upstream optdepends={value!r}")
+                continue
+            # depends: core names are fine here (depending on pacman is
+            # legitimate); only the grammar is enforced.
+            if _relation_name(value) is not None:
+                if value not in kept:
+                    kept.append(value)
+            else:
+                issues.append(f"dropped invalid upstream depends={value!r}")
+        relations[key] = kept
+    return relations, issues
 
 
 def summarize_arch_package(pkginfo_text, members, truncated=False):
@@ -346,8 +521,20 @@ def summarize_arch_package(pkginfo_text, members, truncated=False):
             notable.append(path)
     excluded_metadata = sorted({Path(raw.strip().removeprefix("./")).name for raw in members
                                if Path(raw.strip().removeprefix("./")).name in ARCH_METADATA_MEMBERS})
+    arch = one_line(metadata.get("arch") or "")
+    if arch and arch not in {"x86_64", "any"}:
+        raise ValueError(f"upstream Arch package is for {arch}, not x86_64")
+    relations, relation_issues = validate_relations(
+        metadata, one_line(metadata.get("pkgname") or ""), payload_paths=set(paths))
+    for key, _, _ in RELATION_FIELDS:
+        if relations[key]:
+            metadata[key] = relations[key]
+        else:
+            metadata.pop(key, None)
     return {
         "metadata": metadata,
+        "relation_issues": relation_issues,
+        "validated_backup": relations["backup"],
         "member_count": len(paths),
         "top_level_paths": sorted(top_level)[:50],
         "notable_paths": notable[:150],
@@ -520,6 +707,7 @@ def inspect_deb_package(archive_path):
 
 def render_deb_recipe(pkgbase, version, repo, source_name, source, checksum, deb_evidence, launcher=None):
     """Repackage a .deb payload so the package never ships the .deb itself."""
+    _validate_recipe_inputs(pkgbase, version, repo, source_name, source, checksum)
     control = deb_evidence["control"]
     description = one_line(control.get("description") or f"Candidate package for {pkgbase}")[:200]
     url = one_line(control.get("homepage") or f"https://github.com/{repo}")
@@ -548,7 +736,7 @@ def render_deb_recipe(pkgbase, version, repo, source_name, source, checksum, deb
         f"    ar p \"$srcdir/{source_name}\" \"$member\" | bsdtar -xpf - -C \"$pkgdir\"\n"
         "  done\n"
         + ("  install -d \"$pkgdir/usr/bin\"\n"
-           f"  ln -sf {shell_quote(launcher['target'])} \"$pkgdir/usr/bin/{launcher['name']}\"\n" if launcher else "")
+           + _launcher_link(launcher) if launcher else "")
         + "}\n"
     )
     srcinfo_lines = [
@@ -573,10 +761,14 @@ def render_deb_recipe(pkgbase, version, repo, source_name, source, checksum, deb
 
 
 def render_generic_recipe(pkgbase, version, repo, asset_name, source, checksum):
+    _validate_recipe_inputs(pkgbase, version, repo, asset_name, source, checksum)
     pkgbuild = (
-        f"pkgname='{pkgbase}'\npkgver='{version}'\npkgrel=1\npkgdesc='Candidate package for {pkgbase}'\n"
-        f"arch=('x86_64')\nurl='https://github.com/{repo}'\nlicense=('custom')\nsource=('{source}')\n"
-        f"sha256sums=('{checksum}')\n\npackage() {{\n  install -d \"$pkgdir/opt/{pkgbase}\"\n"
+        f"pkgname={shell_quote(pkgbase)}\npkgver={shell_quote(version)}\npkgrel=1\n"
+        f"pkgdesc={shell_quote(f'Candidate package for {pkgbase}')}\n"
+        f"arch=('x86_64')\nurl={shell_quote(f'https://github.com/{repo}')}\n"
+        f"license=('custom')\nsource=({shell_quote(source)})\n"
+        f"sha256sums=({shell_quote(checksum)})\n\npackage() {{\n"
+        f"  install -d \"$pkgdir/opt/{pkgbase}\"\n"
         f"  bsdtar -xf \"$srcdir/{asset_name}\" -C \"$pkgdir/opt/{pkgbase}\"\n}}\n"
     )
     srcinfo = (
@@ -593,14 +785,20 @@ def render_arch_package_recipe(pkgbase, version, repo, source_name, source, chec
     The source keeps a version-independent local file name so release updates only
     need to rewrite the URL and checksum.
     """
+    _validate_recipe_inputs(pkgbase, version, repo, source_name, source, checksum)
     metadata = archive_evidence["metadata"]
     description = one_line(metadata.get("pkgdesc") or f"Candidate package for {pkgbase}")[:200]
     url = one_line(metadata.get("url") or f"https://github.com/{repo}")
     licenses = [one_line(item) for item in metadata.get("license") or []] or ["custom"]
     upstream_name = one_line(metadata.get("pkgname") or "")
-    relations = {key: [one_line(item) for item in metadata.get(key) or [] if one_line(item)]
-                 for key, _, _ in RELATION_FIELDS}
-    if upstream_name and upstream_name != pkgbase:
+    # Re-validate at the render boundary even if evidence was hand-built:
+    # upstream replaces/conflicts/provides/backup never reach the recipe
+    # verbatim (see validate_relations).
+    relations, _issues = validate_relations(
+        metadata, pkgbase,
+        payload_paths=set(archive_evidence.get("notable_paths") or []),
+        validated_backup=archive_evidence.get("validated_backup") or ())
+    if upstream_name and upstream_name != pkgbase and NAME.fullmatch(upstream_name):
         relations["provides"] = with_relation(relations["provides"], upstream_name)
         relations["conflict"] = with_relation(relations["conflict"], upstream_name)
     pkgbuild_lines = [
@@ -623,7 +821,7 @@ def render_arch_package_recipe(pkgbase, version, repo, source_name, source, chec
         "\n\npackage() {\n"
         f"  bsdtar -xf \"$srcdir/{source_name}\" -C \"$pkgdir\" {excludes}\n"
         + ("  install -d \"$pkgdir/usr/bin\"\n"
-           f"  ln -sf {shell_quote(launcher['target'])} \"$pkgdir/usr/bin/{launcher['name']}\"\n" if launcher else "")
+           + _launcher_link(launcher) if launcher else "")
         + "}\n"
     )
     srcinfo_lines = [
@@ -705,10 +903,16 @@ def launcher_for(archive_evidence, deb_evidence, elf_evidence, pkgbase):
             return None
         entry = min(candidates, key=lambda item: len(str(item.get("path", ""))))
     target = "/" + str(entry["path"]).lstrip("/")
+    if re.search(r"[\x00-\x1f\x7f]", target):
+        return None
     name = Path(target).name
-    if not name or name.startswith("lib") or name == pkgbase.removesuffix("-bin"):
+    # The basename is upstream-controlled and lands in a generated PKGBUILD:
+    # anything that is not a plain package-name token falls back to the
+    # pkgbase-derived command name (renderers quote it regardless).
+    if (not name or name.startswith("lib") or name == pkgbase.removesuffix("-bin")
+            or not NAME.fullmatch(name)):
         name = pkgbase.removesuffix("-bin")
-    if not name or name == pkgbase:
+    if not name or name == pkgbase or not NAME.fullmatch(name):
         return None
     return {"name": name, "target": target}
 
@@ -855,7 +1059,7 @@ def main():
     repo, asset_name = request["github_repo"], request["release_asset"]
     if repo and not REPO.fullmatch(repo):
         raise SystemExit("GitHub repository must be owner/repository")
-    if asset_name and not re.fullmatch(r"[A-Za-z0-9._+-]{1,200}", asset_name):
+    if asset_name and not ASSET_NAME.fullmatch(asset_name):
         raise SystemExit("give a bare asset filename, or leave it blank to let the pipeline choose")
     if not repo or not asset_name:
         if repo:
@@ -873,6 +1077,12 @@ def main():
                 raise SystemExit(
                     "could not resolve a GitHub release for this name: "
                     f"{resolution.get('reason') or 'no candidate found'}")
+    # Re-validate whatever resolution produced, not just what the request
+    # named: resolver output becomes a filesystem path and recipe text.
+    if not REPO.fullmatch(repo or ""):
+        raise SystemExit("resolved GitHub repository must be owner/repository")
+    if not ASSET_NAME.fullmatch(asset_name or ""):
+        raise SystemExit("resolved asset is not a bare asset filename")
     output({"pkgbase": pkgbase, "source_type": "github", "aur_name": "",
             "resolved_repo": repo, "resolved_asset": asset_name,
             "resolution_reason": resolution_reason, "existing": existing})
@@ -906,6 +1116,8 @@ def main():
     archive_evidence = deb_evidence = tar_evidence = elf_evidence = None
     with tempfile.TemporaryDirectory(prefix="package-intake-") as temporary:
         archive_path = Path(temporary) / asset_name
+        if archive_path.parent != Path(temporary):
+            raise SystemExit("resolved asset name escapes the intake directory")
         checksum = hash_asset(asset["browser_download_url"], int(asset["size"]), archive_path)
         if re.search(r"\.pkg\.tar\.(?:zst|xz|gz|bz2)$", asset_name):
             try:
@@ -929,7 +1141,7 @@ def main():
                 archive_path, int(asset["size"]), deb_evidence=deb_evidence
             )
     checksum_asset = None
-    for candidate in ("SHA256SUMS", "SHA256SUMS.txt", "sha256sums.txt", "checksums.txt", "checksums.sha256"):
+    for candidate in CHECKSUM_MANIFESTS:
         manifest_asset = next((item for item in release.get("assets", []) if item.get("name") == candidate), None)
         if not manifest_asset:
             continue
@@ -937,8 +1149,14 @@ def main():
             manifest = get_excerpt(manifest_asset["browser_download_url"], 128 * 1024)
         except (urllib.error.URLError, TimeoutError):
             continue
-        entry = next((re.fullmatch(r"([0-9a-fA-F]{64})\s+\*?" + re.escape(asset_name), line.strip()) for line in manifest.splitlines() if re.fullmatch(r"[0-9a-fA-F]{64}\s+\*?" + re.escape(asset_name), line.strip())), None)
-        if entry and entry.group(1).lower() == checksum:
+        status = checksum_manifest_status(manifest, asset_name, checksum)
+        if status == "mismatch":
+            # The one real integrity alarm available: fail, write nothing,
+            # and never print "verified" over a mismatching manifest.
+            raise SystemExit(
+                f"checksum manifest {candidate} lists a different SHA-256 for "
+                f"{asset_name}; refusing to package a mismatching download")
+        if status == "matched":
             checksum_asset = candidate
             break
     try:
@@ -1030,7 +1248,12 @@ def main():
             raise SystemExit("upstream evidence cannot fit the router input limit")
     evidence_path = Path(os.environ.get("INTAKE_EVIDENCE_PATH", "/tmp/package-intake-evidence.json"))
     evidence_path.write_text(json.dumps(evidence, ensure_ascii=False), encoding="utf-8")
-    print(f"Prepared {pkgbase} from {repo} release {tag}; asset SHA-256 verified.")
+    if checksum_asset:
+        print(f"Prepared {pkgbase} from {repo} release {tag}; "
+              f"asset SHA-256 verified against {checksum_asset}.")
+    else:
+        print(f"Prepared {pkgbase} from {repo} release {tag}; "
+              "asset SHA-256 recorded (no matching upstream checksum manifest).")
 
 
 if __name__ == "__main__":

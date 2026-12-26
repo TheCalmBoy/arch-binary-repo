@@ -28,6 +28,7 @@ diagnose from complete evidence instead of guessing.
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -35,9 +36,30 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_retention import vercmp  # noqa: E402
+try:
+    import build_gate  # noqa: E402
+except ImportError:  # copied-alone contexts: no relabel detection
+    build_gate = None
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = re.compile(r"^[A-Za-z0-9@._+-]+$")
+# Arch names are lowercase and may not start with '-' or '.' (a leading
+# dash turns a name into an option for repo-remove/validate-package.py,
+# '..' is a path component); '..' anywhere is rejected too.
+NAME = re.compile(r"^(?![a-z0-9@._+-]*\.\.)[a-z0-9][a-z0-9@._+-]*$")
+# [epoch:]pkgver-pkgrel, epoch bounded so vercmp int() can never wedge.
+VERSION = re.compile(
+    r"^(?:[0-9]{1,9}:)?[A-Za-z0-9][A-Za-z0-9._+~^]*-[0-9][0-9.]*$")
+ARCH = re.compile(r"^[a-z0-9][a-z0-9_]*$")
+# Explicit, git-committed / operator-set escape hatches.  Mass deletion
+# needs the token file naming every package to remove (or the env);
+# a genuine first publish (no previous db/status anywhere) needs the
+# env, so absent state can never silently disarm the downgrade guard.
+MASS_DELETION_TOKEN = ".allow-mass-deletion"
+ALLOW_MASS_DELETION_ENV = "ARCH_REPO_ALLOW_MASS_DELETION"
+ALLOW_FIRST_PUBLISH_ENV = "ARCH_REPO_ALLOW_FIRST_PUBLISH"
+# Non-directory entries allowed under packages/; anything else is a
+# package folder replaced by a file (or a stray), never a deletion.
+CATALOG_FILES = {".gitkeep", "README.md", MASS_DELETION_TOKEN}
 # pkgver may not contain '-', ':' or '/'; epoch/pkgrel are numeric-led.
 PKGVER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~^]*$")
 PKGREL = re.compile(r"^[0-9][0-9.]*$")
@@ -45,7 +67,8 @@ EPOCH = re.compile(r"^[0-9]+$")
 # makepkg auto-generates soname provides (libfoo.so=1-64); those are the
 # only provides an artifact may carry beyond the .SRCINFO declaration.
 SONAME_PROVIDES = re.compile(r"^[A-Za-z0-9._+-]+\.so(\.[0-9]+)*(=[^ \t]+)?$")
-RELATION_NAME = re.compile(r"^([A-Za-z0-9@._+-]+)([<>=].*)?$")
+RELATION_NAME = re.compile(
+    r"^((?![a-z0-9@._+-]*\.\.)[a-z0-9][a-z0-9@._+-]*)([<>=].*)?$")
 # .PKGINFO key -> .SRCINFO key ("conflict" is singular in .PKGINFO).
 RELATIONS = {"provides": "provides", "conflict": "conflicts", "replaces": "replaces"}
 REPO_ARCHES = {"x86_64", "any"}
@@ -83,6 +106,11 @@ def parse_srcinfo(text, source=".SRCINFO"):
                 raise AllowlistError(f"{source}:{lineno}: duplicate pkgname {value!r}")
             section = parsed["packages"][value] = {}
             continue
+        if key in ("pkgver", "pkgrel", "epoch") and key in section:
+            # Duplicate scalars: first-wins here vs last-wins elsewhere
+            # would disagree about what was signed.
+            raise AllowlistError(
+                f"{source}:{lineno}: duplicate {key} in .SRCINFO section")
         section.setdefault(key, []).append(value)
     if not parsed["pkgbase"] or not NAME.fullmatch(parsed["pkgbase"]):
         raise AllowlistError(f"{source}: missing or invalid pkgbase")
@@ -131,11 +159,13 @@ def spec_for(parsed, pkgname, arch=None):
     arches = _values(parsed, pkgname, "arch")
     if epoch is not None and not EPOCH.fullmatch(epoch):
         raise AllowlistError(f"{pkgname}: invalid epoch {epoch!r}")
+    if epoch is not None and int(epoch) == 0:
+        epoch = None  # makepkg omits epoch 0 from the artifact version
     if not pkgver or not PKGVER.fullmatch(pkgver):
         raise AllowlistError(f"{pkgname}: missing or invalid pkgver {pkgver!r}")
     if not pkgrel or not PKGREL.fullmatch(pkgrel):
         raise AllowlistError(f"{pkgname}: missing or invalid pkgrel {pkgrel!r}")
-    if not arches or any(not NAME.fullmatch(item) for item in arches):
+    if not arches or any(not ARCH.fullmatch(item) for item in arches):
         raise AllowlistError(f"{pkgname}: missing or invalid arch {arches!r}")
     version = f"{pkgver}-{pkgrel}"
     return {
@@ -168,11 +198,25 @@ def load_catalog(root=ROOT):
         if folder.is_symlink():
             raise AllowlistError(f"package directory symlinks are not allowed: {folder.name}")
         if not folder.is_dir():
-            continue
+            if folder.name in CATALOG_FILES:
+                continue
+            raise AllowlistError(
+                f"packages/{folder.name} is a file, not a package "
+                "directory; a folder replaced by a file is an error, "
+                "not a catalog deletion (delete the folder to remove "
+                "a package)")
+        if not NAME.fullmatch(folder.name):
+            raise AllowlistError(
+                f"packages/{folder.name}: invalid package directory name")
         srcinfo = folder / ".SRCINFO"
         if not srcinfo.is_file() or srcinfo.is_symlink():
             raise AllowlistError(f"{folder.name}: .SRCINFO is required in the catalog")
-        parsed = parse_srcinfo(srcinfo.read_text(encoding="utf-8"),
+        try:
+            srcinfo_text = srcinfo.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            raise AllowlistError(
+                f"packages/{folder.name}/.SRCINFO is unreadable: {error}")
+        parsed = parse_srcinfo(srcinfo_text,
                                source=f"packages/{folder.name}/.SRCINFO")
         if parsed["pkgbase"] != folder.name:
             raise AllowlistError(
@@ -192,7 +236,18 @@ def load_catalog(root=ROOT):
             specs[pkgname] = spec
             catalog["pkgnames"][pkgname] = folder.name
         catalog["packages"][folder.name] = {
-            "pkgbase": folder.name, "parsed": parsed, "pkgnames": specs}
+            "pkgbase": folder.name, "parsed": parsed, "pkgnames": specs,
+            # Current v2 recipe digest plus the pre-v2 schemes, so the
+            # planner can tell a digest-scheme migration (status hash
+            # is exactly an old scheme over the current recipe: safe
+            # to relabel) from a same-version recipe change (hash
+            # matches no scheme over the current recipe: never
+            # relabelled, pkgrel must bump).
+            "recipe_hashes": ({
+                "current": build_gate.recipe_digest(folder),
+                "legacy": {build_gate.v1_digest(folder),
+                           build_gate.legacy_digest(folder)},
+            } if build_gate is not None else {})}
     return catalog
 
 
@@ -248,8 +303,56 @@ def normalize_artifact(path, metadata, sha256):
         record[field] = values[0]
     if not NAME.fullmatch(record["pkgbase"]) or not NAME.fullmatch(record["pkgname"]):
         raise ValueError(f"{record['filename']}: invalid pkgbase/pkgname in .PKGINFO")
+    if not VERSION.fullmatch(record["version"]):
+        raise ValueError(
+            f"{record['filename']}: invalid version {record['version']!r} "
+            "in .PKGINFO (want [epoch:]pkgver-pkgrel)")
+    if not ARCH.fullmatch(record["arch"]):
+        raise ValueError(
+            f"{record['filename']}: invalid arch {record['arch']!r} in .PKGINFO")
     record["relations"] = artifact_relations(metadata)
     return record
+
+
+def validate_status_entries(status_entries):
+    """Schema-check status entries; return (clean, [error messages]).
+
+    Malformed status must become a structured reject with evidence,
+    never a traceback that wedges every future publish.
+    """
+    if status_entries is None:
+        return None, []
+    if not isinstance(status_entries, list):
+        return [], [f"status packages is {type(status_entries).__name__}, "
+                    "not a list"]
+    clean, problems, seen = [], [], set()
+    for index, entry in enumerate(status_entries):
+        if not isinstance(entry, dict):
+            problems.append(f"status entry {index} is not an object: {entry!r}")
+            continue
+        name, pkgbase = entry.get("name"), entry.get("pkgbase")
+        version, arch = entry.get("version"), entry.get("arch")
+        bad = []
+        if not isinstance(name, str) or not NAME.fullmatch(name):
+            bad.append(f"name {name!r}")
+        if not isinstance(pkgbase, str) or not NAME.fullmatch(pkgbase):
+            bad.append(f"pkgbase {pkgbase!r}")
+        if not isinstance(version, str) or not VERSION.fullmatch(version):
+            bad.append(f"version {version!r}")
+        if arch is not None and (not isinstance(arch, str)
+                                 or not ARCH.fullmatch(arch)):
+            bad.append(f"arch {arch!r}")
+        if bad:
+            problems.append(
+                f"status entry {index} has invalid {', '.join(bad)}")
+            continue
+        identity = (name, arch)
+        if identity in seen:
+            problems.append(f"status entry {index} duplicates {name} ({arch})")
+            continue
+        seen.add(identity)
+        clean.append(entry)
+    return clean, problems
 
 
 def deletion_pending(status_entries, catalog):
@@ -261,9 +364,18 @@ def deletion_pending(status_entries, catalog):
     instead of the published status disagreeing with git forever.
     """
     stale = []
-    for entry in status_entries or []:
+    entries = status_entries if isinstance(status_entries, list) else []
+    if status_entries is not None and not isinstance(status_entries, list):
+        entries = [status_entries]
+    for entry in entries:
+        if not isinstance(entry, dict):
+            # Malformed status is pending work: the publish planner
+            # rejects it with evidence instead of the matrix crashing.
+            stale.append({"name": None, "pkgbase": None, "version": None})
+            continue
         name, pkgbase = entry.get("name"), entry.get("pkgbase")
-        if catalog["pkgnames"].get(name) != pkgbase:
+        if not isinstance(name, str) or not isinstance(pkgbase, str) \
+                or catalog["pkgnames"].get(name) != pkgbase:
             stale.append({"name": name, "pkgbase": pkgbase,
                           "version": entry.get("version")})
     return stale
@@ -273,13 +385,50 @@ def _error(errors, code, message, fix, **context):
     errors.append({"code": code, "message": message, "fix": fix, **context})
 
 
-def plan_publish(catalog, incoming, previous, status_entries=None, gather_errors=()):
-    """Pure deterministic publish decision. See module docstring."""
+def _valid_record(record):
+    return isinstance(record, dict) and all(
+        isinstance(record.get(field), str) and record[field]
+        for field in ("path", "filename", "pkgbase", "pkgname",
+                      "version", "arch", "sha256")) \
+        and NAME.fullmatch(record["pkgbase"]) \
+        and NAME.fullmatch(record["pkgname"]) \
+        and VERSION.fullmatch(record["version"]) \
+        and ARCH.fullmatch(record["arch"]) \
+        and isinstance(record.get("relations"), dict)
+
+
+def plan_publish(catalog, incoming, previous, status_entries=None,
+                 gather_errors=(), allow_mass_deletion=False):
+    """Pure deterministic publish decision. See module docstring.
+
+    ``allow_mass_deletion`` is True (operator env) or a set of pkgname
+    strings (the git-committed token file) naming every removal the
+    mass-deletion guard may let through.
+    """
     errors = [{"code": "gather_error", "message": message,
                "fix": "rebuild the artifact; a package that cannot be read "
                       "or hashed is never signed"}
               for message in gather_errors]
     warnings = []
+    for label, records in (("incoming", incoming), ("previous", previous)):
+        clean = []
+        for record in records or []:
+            if _valid_record(record):
+                clean.append(record)
+            else:
+                _error(errors, "malformed_artifact",
+                       f"{label} artifact record is malformed: {record!r}",
+                       "rebuild/re-restore the artifact; malformed "
+                       "metadata is never signed or compared")
+        if label == "incoming":
+            incoming = clean
+        else:
+            previous = clean
+    status_entries, status_problems = validate_status_entries(status_entries)
+    for problem in status_problems:
+        _error(errors, "malformed_status", problem,
+               "regenerate status.json from the signed database; "
+               "malformed published state is never guessed at")
     for record in list(incoming) + list(previous):
         if any(char in record["path"] for char in "\t\n"):
             _error(errors, "unsafe_path",
@@ -649,6 +798,74 @@ def plan_publish(catalog, incoming, previous, status_entries=None, gather_errors
     status_refresh = status_set != final_set and bool(final or status_set)
     if status_entries is None and (previous or incoming):
         status_refresh = True
+    # Digest-scheme migration: a final package whose status
+    # recipe_hash is exactly a pre-v2 digest of the current recipe
+    # must relabel to v2 in a status-refresh publish.  Without this,
+    # needs_build rebuilds it, the same-version guard drops the
+    # rebuild, the plan is noop, status keeps the old hash, and the
+    # next run rebuilds it again forever.  A hash matching no scheme
+    # over the current recipe is a real same-version recipe change
+    # and is deliberately not relabelled.
+    for name, item in sorted(final.items()):
+        entry = catalog["packages"].get(item["pkgbase"], {})
+        hashes = entry.get("recipe_hashes") or {}
+        status = status_by_name.get(name)
+        if not hashes or status is None:
+            continue
+        published_hash = status.get("recipe_hash")
+        if published_hash and published_hash != hashes.get("current") \
+                and published_hash in (hashes.get("legacy") or set()):
+            status_refresh = True
+            warnings.append({
+                "code": "recipe_hash_relabel",
+                "message": f"{name} status recipe_hash uses a pre-v2 "
+                           "digest scheme over the current recipe; "
+                           "publishing a status refresh to relabel it "
+                           "to the v2 digest without re-signing",
+                "pkgname": name, "pkgbase": item["pkgbase"]})
+
+    # --- empty-catalog / mass-deletion guard ------------------------------
+    # An empty or gutted catalog (bad patch, sparse checkout) must not
+    # wipe the signed repo.  Deleting one package is always allowed;
+    # deleting all/most published names needs the explicit token/env.
+    published_names = set(previous_by_name)
+    status_names = {entry["name"] for entry in status_entries or []}
+    empty_catalog = not catalog["pkgnames"]
+    mass = False
+    if empty_catalog and (published_names or status_names):
+        mass = True
+    elif len(remove_names) >= 2 and published_names \
+            and len(remove_names) * 2 > len(published_names):
+        mass = True
+    elif not final and not incoming and len(status_names) >= 2 \
+            and not (status_names & set(catalog["pkgnames"])):
+        mass = True  # status-only wipe of every published name
+    if mass:
+        allowed = allow_mass_deletion is True or (
+            isinstance(allow_mass_deletion, (set, list, tuple))
+            and set(remove_names or status_names)
+            <= set(allow_mass_deletion))
+        if not allowed:
+            _error(
+                errors,
+                "empty_catalog" if empty_catalog else "mass_deletion",
+                f"plan deletes {sorted(remove_names or status_names)} of "
+                f"{len(published_names or status_names)} published "
+                f"package(s) with {len(catalog['pkgnames'])} catalog "
+                "package(s) remaining; refusing a possible repo wipe",
+                "restore the catalog if this was not intended; for a "
+                f"deliberate mass deletion commit packages/"
+                f"{MASS_DELETION_TOKEN} naming every removed package, "
+                f"or set {ALLOW_MASS_DELETION_ENV}=1 for one run",
+                remove_names=sorted(remove_names or status_names),
+                published=sorted(published_names or status_names))
+        else:
+            warnings.append({
+                "code": "mass_deletion_allowed",
+                "message": "mass deletion explicitly allowed by "
+                           "token/env for "
+                           f"{sorted(remove_names or status_names)}",
+                "remove_names": sorted(remove_names or status_names)})
 
     if errors:
         decision = "reject"
@@ -696,27 +913,77 @@ def _gather(paths):
     return records, errors
 
 
-def plan_from_disk(root, incoming_dir, repo_dir, status_path):
+def _mass_deletion_allowance(root):
+    if os.environ.get(ALLOW_MASS_DELETION_ENV) == "1":
+        return True
+    token = Path(root) / "packages" / MASS_DELETION_TOKEN
+    if token.is_file() and not token.is_symlink():
+        try:
+            return {line.strip() for line in
+                    token.read_text(encoding="utf-8").splitlines()
+                    if line.strip() and not line.strip().startswith("#")}
+        except (OSError, UnicodeDecodeError):
+            return set()
+    return False
+
+
+def plan_from_disk(root, incoming_dir, repo_dir, status_path,
+                   first_publish=None):
+    """Plan from disk; absent state is an error, not empty state.
+
+    Missing incoming/repo dirs or a missing status.json reject with
+    evidence (the downgrade guard must never be disarmed by absent
+    state), unless ``first_publish`` / the env explicitly asserts a
+    genuine first publish with no previous repository anywhere.
+    """
     catalog = load_catalog(root)
+    if first_publish is None:
+        first_publish = os.environ.get(ALLOW_FIRST_PUBLISH_ENV) == "1"
+    gather_errors = []
+    incoming_dir, repo_dir = Path(incoming_dir), Path(repo_dir)
+    for label, directory in (("incoming", incoming_dir), ("repo", repo_dir)):
+        if not directory.is_dir() and not first_publish:
+            gather_errors.append(
+                f"{label} directory is missing: {directory}; refusing "
+                "to treat absent state as empty state (set "
+                f"{ALLOW_FIRST_PUBLISH_ENV}=1 only for a genuine first "
+                "publish)")
     incoming, incoming_errors = _gather(
-        sorted(Path(incoming_dir).rglob("*.pkg.tar.zst"))
-        if Path(incoming_dir).is_dir() else [])
+        sorted(incoming_dir.rglob("*.pkg.tar.zst"))
+        if incoming_dir.is_dir() else [])
     previous, previous_errors = _gather(
-        sorted(Path(repo_dir).glob("*.pkg.tar.zst"))
-        if Path(repo_dir).is_dir() else [])
+        sorted(repo_dir.glob("*.pkg.tar.zst"))
+        if repo_dir.is_dir() else [])
+    gather_errors += incoming_errors + previous_errors
+    has_db = repo_dir.is_dir() and any(repo_dir.glob("*.db.tar.zst"))
+    if (previous or status_path and Path(status_path).is_file()) \
+            and not has_db and not first_publish:
+        gather_errors.append(
+            "published packages/status exist but no *.db.tar.zst in "
+            f"{repo_dir}; refusing to guess the published state")
     status_entries = None
     if status_path and Path(status_path).is_file():
         try:
             payload = json.loads(Path(status_path).read_text(encoding="utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError("status.json is not an object")
             status_entries = payload.get("packages", [])
             if not isinstance(status_entries, list):
                 raise ValueError("status.json packages is not a list")
         except (OSError, ValueError) as error:
-            incoming_errors.append(f"status.json is unreadable ({error}); "
-                                   "refusing to guess the published state")
+            gather_errors.append(f"status.json is unreadable ({error}); "
+                                 "refusing to guess the published state")
             status_entries = []
+    elif not first_publish:
+        gather_errors.append(
+            f"status file is missing: {status_path}; refusing to "
+            "publish without the published-state record (set "
+            f"{ALLOW_FIRST_PUBLISH_ENV}=1 only for a genuine first "
+            "publish)")
+        status_entries = []
     return plan_publish(catalog, incoming, previous, status_entries,
-                        gather_errors=incoming_errors + previous_errors)
+                        gather_errors=gather_errors,
+                        allow_mass_deletion=_mass_deletion_allowance(root))
 
 
 def _option(argv, name, default=None):
@@ -751,8 +1018,15 @@ def main(argv):
     if len(argv) >= 2 and argv[1] == "shell-lines":
         if len(argv) != 4:
             raise SystemExit("usage: catalog_allowlist.py shell-lines PLAN_JSON FIELD")
-        plan = json.loads(Path(argv[2]).read_text(encoding="utf-8"))
-        for line in shell_lines(plan, argv[3]):
+        try:
+            plan = json.loads(Path(argv[2]).read_text(encoding="utf-8"))
+            lines = shell_lines(plan, argv[3])
+        except SystemExit:
+            raise
+        except Exception as error:  # malformed plan: fail closed, no traceback
+            print(f"shell-lines: unreadable plan ({error})", file=sys.stderr)
+            return 2
+        for line in lines:
             print(line)
         return 0
     if len(argv) < 2 or argv[1] != "plan":
@@ -766,10 +1040,11 @@ def main(argv):
             _option(argv, "--incoming-dir", str(root / "incoming")),
             _option(argv, "--repo-dir", str(root / "repository")),
             _option(argv, "--status", str(root / "status.json")))
-    except (AllowlistError, OSError) as error:
+    except Exception as error:  # malformed state: evidence, never a traceback
         plan = {
             "schema": EVIDENCE_SCHEMA, "decision": "reject",
-            "errors": [{"code": "catalog_error", "message": str(error),
+            "errors": [{"code": "catalog_error",
+                        "message": f"{type(error).__name__}: {error}",
                         "fix": "fix packages/*/.SRCINFO in git so the catalog "
                                "allowlist parses; nothing is signed against "
                                "a malformed catalog"}],

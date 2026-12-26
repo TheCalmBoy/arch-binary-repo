@@ -13,3 +13,5 @@ update.sh
 !RATIONALE.md
 !repairs.toml
 !.snapshot.sha256
+!overlay/
+!overlay/**

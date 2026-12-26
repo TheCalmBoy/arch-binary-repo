@@ -1,8 +1,10 @@
 name: Build and publish Arch repository
 
 # No workflow-level concurrency: one shared group let a queued run be
-# cancelled silently by a newer one. Publishing serialises at job level;
-# branch builds run in parallel.
+# cancelled silently by a newer one. Publishing, deploy, and auto-merge
+# serialise at job level with queue: max (up to 100 pending jobs wait
+# FIFO instead of the default single pending slot being cancelled and
+# replaced by a newer arrival); branch builds run in parallel.
 on:
   push:
     branches: [main]
@@ -32,7 +34,15 @@ on:
       pkgbase:
         description: Package that must appear in the live status
         type: string
-        default: '' 
+        default: ''
+      allow_first_publish:
+        description: Assert no previous repository exists (genuine first publish)
+        type: boolean
+        default: false
+      allow_mass_deletion:
+        description: Allow deleting most/all published packages in this run
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,6 +50,7 @@ permissions:
 jobs:
   catalog:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       matrix: ${{ steps.catalog.outputs.matrix }}
       has_packages: ${{ steps.catalog.outputs.has_packages }}
@@ -62,6 +73,7 @@ jobs:
     needs: catalog
     if: needs.catalog.outputs.has_packages == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     container: archlinux:base-devel
     strategy:
       fail-fast: false
@@ -78,12 +90,19 @@ jobs:
           FORCE_BUILD: ${{ inputs.force || false }}
           PKGBASE: ${{ matrix.pkgbase }}
         run: |
+          # Exit-code contract with should-build.py: 0 = build,
+          # 1 = skip, 2 = error. Only exit 1 is a skip; an error or
+          # crash (2, or any other non-zero) fails this job instead of
+          # silently skipping the package and publishing without it.
           set +e
-          python scripts/should-build.py "$PKGBASE" "$REPO_BASE_URL" "$FORCE_BUILD"
+          python3 scripts/should-build.py "$PKGBASE" "$REPO_BASE_URL" "$FORCE_BUILD"
           result=$?
           set -e
           if [ "$result" -eq 1 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0; fi
-          if [ "$result" -ne 0 ]; then exit "$result"; fi
+          if [ "$result" -ne 0 ]; then
+            echo "::error::should-build.py failed for $PKGBASE with exit $result; only exit 1 means skip"
+            exit "$result"
+          fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
       - name: Record unchanged package
         if: steps.decision.outputs.skip == 'true'
@@ -97,10 +116,14 @@ jobs:
           path: |
             .cache/pacman-pkg
             .cache/srcdest/${{ matrix.pkgbase }}
-          key: arch-build-${{ matrix.pkgbase }}-${{ hashFiles(format('packages/{0}/.SRCINFO', matrix.pkgbase)) }}
+          # Restore only this pkgbase's own cache. A bare arch-build-
+          # fallback would restore any other package's cache (written
+          # by untrusted build() code) into a build whose output gets
+          # signed; the double-dash delimiter also stops a pkgbase
+          # that is a prefix of another (foo vs foo-bar) matching it.
+          key: arch-build-${{ matrix.pkgbase }}--${{ hashFiles(format('packages/{0}/.SRCINFO', matrix.pkgbase)) }}
           restore-keys: |
-            arch-build-${{ matrix.pkgbase }}-
-            arch-build-
+            arch-build-${{ matrix.pkgbase }}--
       - name: Build and validate package
         if: steps.decision.outputs.skip != 'true'
         env:
@@ -123,15 +146,25 @@ jobs:
 
   publish:
     needs: [catalog, build]
+    # Not gated on has_packages: a deletion-only change (or a
+    # scripts/-only publisher fix) produces an empty build matrix,
+    # and gating publish on a non-empty matrix would leave deleted
+    # packages in the signed repository forever. The deterministic
+    # planner in publish-repository.sh decides publish vs noop from
+    # catalog vs live state, including with zero incoming artifacts;
+    # build may be skipped (empty matrix) but never failed/cancelled,
+    # and catalog must have succeeded so a catalog failure cannot
+    # masquerade as "nothing to publish".
     if: >-
       always() && github.ref == 'refs/heads/main' &&
-      needs.catalog.outputs.has_packages == 'true' &&
+      needs.catalog.result == 'success' &&
       (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     container: archlinux:base-devel
     concurrency:
       group: personal-arch-repository-publish
-      cancel-in-progress: false
+      queue: max
     permissions:
       contents: write
     outputs:
@@ -142,7 +175,12 @@ jobs:
           persist-credentials: false
       - name: Prepare publisher tools
         run: pacman -Syu --noconfirm --needed gnupg python github-cli
+      # Only when the matrix produced artifacts: with an empty matrix
+      # (deletion-only / nothing to build) there is nothing to
+      # download and download-artifact would fail the publish. When
+      # packages were built, a download failure still fails loudly.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: needs.catalog.outputs.has_packages == 'true'
         with:
           path: incoming
           pattern: package-*
@@ -155,6 +193,8 @@ jobs:
           REPO_BASE_URL: ${{ vars.REPO_BASE_URL || format('https://github.com/{0}/releases/download/{1}', github.repository, vars.REPO_RELEASE_TAG || 'repository') }}
           REPO_NAME: ${{ vars.REPO_NAME || 'myrepo' }}
           REPO_RELEASE_TAG: ${{ vars.REPO_RELEASE_TAG || 'repository' }}
+          ARCH_REPO_ALLOW_FIRST_PUBLISH: ${{ inputs.allow_first_publish && '1' || '' }}
+          ARCH_REPO_ALLOW_MASS_DELETION: ${{ inputs.allow_mass_deletion && '1' || '' }}
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/publish-repository.sh
       - name: Publish repository assets to GitHub Releases
@@ -164,6 +204,8 @@ jobs:
           REPO_BASE_URL: ${{ vars.REPO_BASE_URL || format('https://github.com/{0}/releases/download/{1}', github.repository, vars.REPO_RELEASE_TAG || 'repository') }}
           REPO_RELEASE_TAG: ${{ vars.REPO_RELEASE_TAG || 'repository' }}
           REPO_NAME: ${{ vars.REPO_NAME || 'myrepo' }}
+          ARCH_REPO_ALLOW_MASS_PRUNE: ${{ inputs.allow_mass_deletion && '1' || '' }}
+          ARCH_REPO_ALLOW_MASS_DELETION: ${{ inputs.allow_mass_deletion && '1' || '' }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -223,15 +265,13 @@ jobs:
             gh release delete "$backup_tag" --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
           fi
           current_packages=(repository/*.pkg.tar.zst)
-          if ((${#current_packages[@]})); then
-            prune_assets=$(gh release view "$REPO_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-              --json assets --jq '.assets[].name' \
-              | python3 scripts/release_retention.py "${current_packages[@]}")
-          else
-            # Catalog emptied by deletion: every package asset is a zombie.
-            prune_assets=$(gh release view "$REPO_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-              --json assets --jq '.assets[].name | select(test("\\.pkg\\.tar\\.zst(\\.sig)?$"))')
-          fi
+          # Retention consults the committed mass-deletion token (and
+          # the allow_mass_deletion input env above), including the
+          # zero-current delete-everything case, instead of the
+          # publish succeeding and the prune then refusing.
+          prune_assets=$(gh release view "$REPO_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq '.assets[].name' \
+            | python3 scripts/release_retention.py "${current_packages[@]}")
           if [[ -n "$prune_assets" ]]; then
             while IFS= read -r asset; do
               gh release delete-asset "$REPO_RELEASE_TAG" "$asset" \
@@ -247,6 +287,12 @@ jobs:
     needs: publish
     if: always() && needs.publish.result == 'success' && needs.publish.outputs.published == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Serialise deploys so a slow older deploy cannot land after a
+    # newer one and overwrite the site with stale status.
+    concurrency:
+      group: github-pages-deploy
+      queue: max
     permissions:
       pages: write
       id-token: write
@@ -267,9 +313,10 @@ jobs:
        github.ref_name == 'automation/aur-recipe-updates' ||
        startsWith(github.ref_name, 'automation/upstream-recipe-repair-'))
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     concurrency:
       group: auto-merge-${{ github.ref }}
-      cancel-in-progress: false
+      queue: max
     permissions:
       actions: write
       # contents: write is required for the merge itself; with read the
@@ -278,8 +325,16 @@ jobs:
       issues: write
       pull-requests: write
     steps:
+      # The gate must come from main, never from the candidate branch
+      # being judged: this job holds a write token, so running the
+      # branch's own copy of auto-merge-gate.py would let a branch
+      # that modifies the gate approve itself. The candidate branch
+      # is not checked out at all; the gate reads the PR via the API
+      # and the merge stays bound to the exact built sha below.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: main
+          path: gate-main
           persist-credentials: false
       - name: Merge the exact built commit when the gate passes
         env:
@@ -300,8 +355,11 @@ jobs:
           if [[ "$BRANCH" =~ ^package-intake/issue-([0-9]+)$ ]]; then
             issue_number="${BASH_REMATCH[1]}"
           fi
-          number=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open \
-            --json number,baseRefName --jq '[.[] | select(.baseRefName == "main")][0].number // empty')
+          if ! number=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open \
+            --json number,baseRefName --jq '[.[] | select(.baseRefName == "main")][0].number // empty'); then
+            echo "::error::could not list pull requests for $BRANCH; auto-merge did not run"
+            exit 1
+          fi
           if [[ -z "$number" ]]; then
             echo "::notice::no open pull request for $BRANCH"
             if [[ -n "$issue_number" ]]; then
@@ -310,17 +368,32 @@ jobs:
             fi
             exit 0
           fi
-          PR_NUMBER="$number" python3 scripts/auto-merge-gate.py > "$RUNNER_TEMP/decision.json"
+          # Gate from the main checkout above (gate-main/), never from
+          # the candidate branch. A gate crash or malformed decision
+          # is an error, not a hold: fail loudly instead of commenting
+          # a blank-reason hold and exiting 0.
+          if ! PR_NUMBER="$number" python3 gate-main/scripts/auto-merge-gate.py > "$RUNNER_TEMP/decision.json" || \
+             ! jq -e '(.merge | type == "boolean") and (.pkgbase | type == "string") and (.reasons | type == "array")' \
+                 "$RUNNER_TEMP/decision.json" >/dev/null; then
+            echo "::error::auto-merge gate failed to produce a valid decision for #$number"
+            gh pr comment "$number" --repo "$REPO" \
+              --body "Auto-merge did not run: the deterministic gate (from \`main\`) errored or produced no valid decision, so nothing was merged. This is a gate failure, not a hold. The PR stays held until a corrected commit is pushed to the branch and this workflow is re-dispatched on the branch, which re-runs the build and gate from scratch. Run: $RUN_URL" || true
+            if [[ -n "$issue_number" ]]; then
+              gh issue comment "$issue_number" --repo "$REPO" \
+                --body "Candidate pull request #$number was not merged: the deterministic auto-merge gate errored, so no merge decision was made. It stays held; retry by removing and re-adding the \`add-package\` label. Run: $RUN_URL" || true
+            fi
+            exit 1
+          fi
           merge=$(jq -r '.merge' "$RUNNER_TEMP/decision.json")
           pkgbase=$(jq -r '.pkgbase' "$RUNNER_TEMP/decision.json")
           if [[ "$merge" != "true" ]]; then
             reasons=$(jq -r '.reasons | join("; ")' "$RUNNER_TEMP/decision.json")
             echo "::notice::#$number held: $reasons"
             gh pr comment "$number" --repo "$REPO" \
-              --body "Not auto-merging: $reasons. The branch build passed for the exact head; this hold is the deterministic gate, and the PR stays open for a human decision. Run: $RUN_URL" || true
+              --body "Not auto-merging: $reasons. The branch build passed for the exact head, but the deterministic gate held this PR. Autonomous disposition: it stays held and will not merge or publish in this state; no human review is involved. Retry path: push a corrected commit to the branch and re-dispatch this workflow on the branch, which re-runs the build and the gate from scratch on the new head. Run: $RUN_URL" || true
             if [[ -n "$issue_number" ]]; then
               gh issue comment "$issue_number" --repo "$REPO" \
-                --body "The candidate pull request #$number was not auto-merged: $reasons. It stays open for a human decision. Run: $RUN_URL" || true
+                --body "The candidate pull request #$number was not auto-merged: $reasons. Autonomous disposition: it stays held and will not merge or publish in this state; no human review is involved. Retry path: remove and re-add the \`add-package\` label to restart intake, or push a corrected commit to the candidate branch and re-dispatch the build workflow on it. Run: $RUN_URL" || true
             fi
             exit 0
           fi
@@ -375,6 +448,7 @@ jobs:
       (needs.catalog.result == 'failure' || needs.build.result == 'failure' ||
        needs.build.result == 'skipped')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       issues: write
       pull-requests: write
@@ -421,6 +495,9 @@ jobs:
       always() && github.ref == 'refs/heads/main' &&
       (inputs.issue_number != '' || inputs.pr_number != '')
     runs-on: ubuntu-latest
+    # The verify loop sleeps up to 20 x 30s; 20 minutes bounds it
+    # plus the comment/close calls without cutting it short.
+    timeout-minutes: 20
     permissions:
       contents: read
       issues: write
@@ -440,6 +517,7 @@ jobs:
           BUILD_RESULT: ${{ needs.build.result }}
           PUBLISH_RESULT: ${{ needs.publish.result }}
           REPO_BASE_URL: ${{ vars.REPO_BASE_URL || format('https://github.com/{0}/releases/download/{1}', github.repository, vars.REPO_RELEASE_TAG || 'repository') }}
+          REPO_NAME: ${{ vars.REPO_NAME || 'myrepo' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -uo pipefail
@@ -469,14 +547,33 @@ jobs:
               comment_all "Publishing failed (catalog: $CATALOG_RESULT, build: $BUILD_RESULT, publish: $PUBLISH_RESULT). Run: $RUN_URL"
               exit 1
             fi
-            comment_all "Published and deployed successfully (catalog: $CATALOG_RESULT, build: $BUILD_RESULT, publish: $PUBLISH_RESULT). Run: $RUN_URL"
+            comment_all "Publish run completed successfully (catalog: $CATALOG_RESULT, build: $BUILD_RESULT, publish: $PUBLISH_RESULT); the status site deploy follows publish when it produced a new repository. Run: $RUN_URL"
             exit 0
           fi
           version=""
+          expected=""
+          if [ -f "packages/$PKGBASE/.SRCINFO" ]; then
+            expected=$(python3 - "$PKGBASE" <<'PYEOF'
+          import pathlib, sys
+          fields = {}
+          for line in pathlib.Path(f"packages/{sys.argv[1]}/.SRCINFO").read_text().splitlines():
+              if "=" in line:
+                  k, v = line.split("=", 1)
+                  fields.setdefault(k.strip(), v.strip())
+          epoch = fields.get("epoch", "")
+          print(f"{epoch + ':' if epoch and epoch != '0' else ''}{fields.get('pkgver','')}-{fields.get('pkgrel','')}")
+          PYEOF
+          )
+          fi
           attempts=1
           if [[ "$failed" != "true" ]]; then attempts=20; fi
           for attempt in $(seq 1 "$attempts"); do
-            if version=$(python3 scripts/verify-published.py "$PKGBASE" 2>/dev/null); then
+            if [ -n "$expected" ] && [ "$expected" != "-" ]; then
+              verify_cmd=(python3 scripts/verify-published.py "$PKGBASE" --expect-version "$expected")
+            else
+              verify_cmd=(python3 scripts/verify-published.py "$PKGBASE")
+            fi
+            if version=$("${verify_cmd[@]}" 2>/dev/null); then
               break
             fi
             version=""

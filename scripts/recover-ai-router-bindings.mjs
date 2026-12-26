@@ -37,15 +37,23 @@ function requireCloudflareAuth() {
 }
 
 function readBindings(version) {
-  const bindings = version.bindings || version.env && Object.entries(version.env).map(([name, value]) => ({ name, ...value })) || [];
+  const raw = version.bindings || version.env && Object.entries(version.env).map(([name, value]) => ({ name, ...value })) || [];
+  if (!Array.isArray(raw)) return null;
+  const bindings = raw.filter((binding) => binding && typeof binding === "object");
   const ids = new Map();
   const tokens = new Map();
   for (const binding of bindings) {
     const idMatch = /^CF_ACCOUNT_ID_(\d+)$/.exec(binding.name || "");
     const tokenMatch = /^CF_API_TOKEN_(\d+)$/.exec(binding.name || "");
     if (binding.type !== "plain_text" || typeof binding.text !== "string") continue;
-    if (idMatch) ids.set(Number(idMatch[1]), binding.text);
-    if (tokenMatch) tokens.set(Number(tokenMatch[1]), binding.text);
+    if (idMatch) {
+      if (ids.has(Number(idMatch[1]))) return null;
+      ids.set(Number(idMatch[1]), binding.text);
+    }
+    if (tokenMatch) {
+      if (tokens.has(Number(tokenMatch[1]))) return null;
+      tokens.set(Number(tokenMatch[1]), binding.text);
+    }
   }
   const indices = [...ids.keys()].sort((a, b) => a - b);
   if (!indices.length || indices.length !== tokens.size ||
@@ -74,40 +82,69 @@ function tomlString(value) {
   return JSON.stringify(value);
 }
 
+// Workflow-command escaping: a recovered value containing a newline must
+// not be able to inject its own ::command:: lines via add-mask.
+function addMask(value) {
+  const escaped = String(value).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+  process.stdout.write(`::add-mask::${escaped}\n`);
+}
+
+// Plain-text vars are visible in the dashboard and version history, so the
+// restore is an allowlist, not a denylist: only the router's known
+// non-secret configuration may come back as a var.  Anything else (a
+// credential under a name no denylist guessed) aborts the recovery.
+const ALLOWED_VARS = [
+  /^CF_ACCOUNT_ID_\d+$/,
+  /^DAILY_NEURON_CAP(?:_\d+)?$/,
+  /^MAX_COMPLETION_TOKENS$/,
+];
+
 async function prepare() {
   requireCloudflareAuth();
   const source = await findRecoverySource();
   const original = await readFile("workers/ai-router/wrangler.toml", "utf8");
-  const varsStart = original.indexOf("[vars]");
-  const varsEnd = original.indexOf("\n[observability]", varsStart);
-  if (varsStart < 0 || varsEnd < 0 || !original.includes("keep_vars = true")) {
+  // Line-anchored: the header comment itself mentions [vars], and a plain
+  // indexOf("[vars]") matched inside that comment and corrupted the config.
+  const varsHeader = /^\[vars\][ \t]*$/m.exec(original);
+  const varsStart = varsHeader ? varsHeader.index : -1;
+  const varsBodyStart = varsStart < 0 ? -1 : varsStart + varsHeader[0].length;
+  const nextSection = varsBodyStart < 0 ? null
+    : /^\[[A-Za-z0-9_.-]+\][ \t]*$/m.exec(original.slice(varsBodyStart));
+  const varsEnd = nextSection ? varsBodyStart + nextSection.index : -1;
+  const head = varsStart < 0 ? "" : original.slice(0, varsStart);
+  if (varsStart < 0 || varsEnd < 0 || !/^keep_vars[ \t]*=[ \t]*true[ \t]*$/m.test(head)) {
     throw new Error("The router Wrangler config is missing its expected vars section or keep_vars setting.");
   }
 
-  const existingVars = original.slice(varsStart + "[vars]".length, varsEnd).trim();
+  const existingVars = original.slice(varsBodyStart, varsEnd).trim();
   const vars = new Map();
   for (const line of existingVars.split(/\r?\n/)) {
-    const match = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*("(?:[^"\\]|\\.)*")$/.exec(line.trim());
-    if (match) vars.set(match[1], match[2]);
+    const match = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/.exec(line.trim());
+    if (match && ALLOWED_VARS.some((pattern) => pattern.test(match[1]))) {
+      vars.set(match[1], match[2].trim());
+    }
   }
   for (const binding of source.bindings) {
-    if (binding.type !== "plain_text" || typeof binding.text !== "string" ||
-        !/^[A-Za-z_][A-Za-z0-9_]*$/.test(binding.name || "") || binding.name === "CF_ACCOUNT_IDS") continue;
-    const isExpectedToken = /^CF_API_TOKEN_\d+$/.test(binding.name);
-    const isPublicCap = binding.name === "MAX_COMPLETION_TOKENS" || /^DAILY_NEURON_CAP(?:_\d+)?$/.test(binding.name);
-    if (/TOKEN|AUTH|SECRET|PASSWORD|_KEY$/i.test(binding.name) && !isExpectedToken && !isPublicCap) {
-      throw new Error(`A sensitive-looking variable (${binding.name}) is not in the deterministic allowlist; nothing was deployed.`);
+    if (binding.type !== "plain_text" || typeof binding.text !== "string") continue;
+    if (typeof binding.name !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(binding.name)) {
+      throw new Error("A recovered binding has an invalid name; nothing was deployed.");
     }
-    if (isExpectedToken) continue; // tokens restore as Worker secrets, never plain vars
+    if (/^CF_API_TOKEN_\d+$/.test(binding.name)) continue; // tokens restore as secrets
+    if (binding.name === "CF_ACCOUNT_IDS") continue; // legacy, deleted by remove-legacy
+    if (!ALLOWED_VARS.some((pattern) => pattern.test(binding.name))) {
+      throw new Error(`Variable ${binding.name} is not in the deterministic plain-var allowlist; nothing was deployed.`);
+    }
     vars.set(binding.name, tomlString(binding.text));
-    process.stdout.write(`::add-mask::${binding.text}\n`);
   }
-  for (const [index, id] of source.ids) vars.set(`CF_ACCOUNT_ID_${index}`, tomlString(id));
-  for (const token of source.tokens.values()) process.stdout.write(`::add-mask::${token}\n`);
+  for (const [index, id] of source.ids) {
+    vars.set(`CF_ACCOUNT_ID_${index}`, tomlString(id));
+    addMask(id);
+  }
+  for (const token of source.tokens.values()) addMask(token);
 
   const recoveredVars = [...vars.entries()].sort(([a], [b]) => a.localeCompare(b))
     .map(([name, value]) => `${name} = ${value}`).join("\n");
-  const recoveryConfig = `${original.slice(0, varsStart).replace("keep_vars = true", "keep_vars = false")}[vars]\n${recoveredVars}${original.slice(varsEnd)}\n`;
+  const recoveryConfig = `${head.replace(/^keep_vars[ \t]*=[ \t]*true[ \t]*$/m, "keep_vars = false")}[vars]\n${recoveredVars}\n${original.slice(varsEnd)}`;
   await writeFile(CONFIG_PATH, recoveryConfig, { mode: 0o600 });
   await chmod(CONFIG_PATH, 0o600);
   await writeFile(RECOVERY_STATE, JSON.stringify({ versionId: source.versionId, accountCount: source.ids.size, tokens: Object.fromEntries([...source.tokens].map(([i, v]) => [`CF_API_TOKEN_${i}`, v])) }), { mode: 0o600 });
@@ -129,6 +166,13 @@ async function removePreviousBindings() {
   if (names.has("CF_ACCOUNT_IDS")) {
     await cf(`/accounts/${ACCOUNT_ID}/workers/scripts/${WORKER}/secrets/CF_ACCOUNT_IDS`, { method: "DELETE" });
   }
+  // Delete surplus indexed token secrets: a dormant CF_API_TOKEN_<k> would
+  // silently re-pair if the account count later grew back to k.
+  for (const name of names) {
+    if (/^CF_API_TOKEN_\d+$/.test(name) && !(name in (state.tokens || {}))) {
+      await cf(`/accounts/${ACCOUNT_ID}/workers/scripts/${WORKER}/secrets/${name}`, { method: "DELETE" });
+    }
+  }
   const missing = Object.keys(state.tokens || {}).filter((name) => !names.has(name));
   if (missing.length) throw new Error("Token secret bindings missing after restore.");
   console.log(`Restored ${Object.keys(state.tokens || {}).length} token bindings as Worker secrets.`);
@@ -139,8 +183,10 @@ async function verifyStatus() {
   const baseUrl = process.env.AI_ROUTER_URL?.replace(/\/$/, "");
   const auth = process.env.AI_ROUTER_AUTH;
   if (!baseUrl || !auth) {
-    console.log("Account values were restored; status verification was skipped because AI_ROUTER_URL or AI_ROUTER_AUTH is not configured.");
-    return;
+    throw new Error("Status verification cannot run: AI_ROUTER_URL or AI_ROUTER_AUTH is not configured.");
+  }
+  if (!baseUrl.startsWith("https://")) {
+    throw new Error("AI_ROUTER_URL must be https://; refusing to send the router auth token over plaintext.");
   }
   const response = await fetch(`${baseUrl}/v1/status`, { headers: { authorization: `Bearer ${auth}` } });
   const data = await response.json();

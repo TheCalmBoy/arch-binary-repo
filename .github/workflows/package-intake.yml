@@ -40,6 +40,7 @@ jobs:
         startsWith(github.event.issue.title, 'Add package:') ||
         contains(format('{0}', github.event.issue.body), '### Package name')))
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -128,6 +129,7 @@ jobs:
     needs: authorize
     if: needs.authorize.outputs.allowed == 'false'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       issues: write
     steps:
@@ -149,6 +151,7 @@ jobs:
       always() && needs.authorize.result == 'success' &&
       (needs.authorize.outputs.allowed == 'error' || needs.authorize.outputs.error != '')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       issues: write
     steps:
@@ -177,6 +180,7 @@ jobs:
       needs.authorize.outputs.error == '' &&
       needs.authorize.outputs.existing == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       issues: write
@@ -189,6 +193,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ needs.authorize.outputs.issue_number }}
           PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
+          REPO_NAME: ${{ vars.REPO_NAME || 'myrepo' }}
           REPO_BASE_URL: ${{ vars.REPO_BASE_URL || format('https://github.com/{0}/releases/download/{1}', github.repository, vars.REPO_RELEASE_TAG || 'repository') }}
         run: |
           if version=$(python3 scripts/verify-published.py "$PKGBASE"); then
@@ -208,6 +213,7 @@ jobs:
       needs.authorize.outputs.error == '' &&
       needs.authorize.outputs.existing != 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       actions: write
       contents: write
@@ -270,7 +276,6 @@ jobs:
         run: cp -a "packages/$PKGBASE" "$RUNNER_TEMP/deterministic-recipe"
       - name: Review AUR recipe with AI
         if: needs.authorize.outputs.source_type == 'aur'
-        continue-on-error: true
         env:
           AI_ROUTER_AUTH: ${{ secrets.AI_ROUTER_AUTH }}
           AI_ROUTER_URL: ${{ vars.AI_ROUTER_URL }}
@@ -279,8 +284,15 @@ jobs:
           REPORT_PATH: ${{ runner.temp }}/ai-review.md
           INTAKE_NOTE_PATH: ${{ runner.temp }}/intake-note.txt
         run: |
-          if ! python3 scripts/request-ai-package-review.py "$PKGBASE" "$REPORT_PATH"; then
-            printf '%s\n' 'AI review was unavailable; the imported AUR recipe is used unchanged.' > "$INTAKE_NOTE_PATH"
+          set +e
+          python3 scripts/request-ai-package-review.py "$PKGBASE" "$REPORT_PATH"
+          review_rc=$?
+          set -e
+          if [ "$review_rc" -eq 2 ]; then
+            printf '%s\n' 'AI review was deferred/unavailable; the imported AUR recipe is used unchanged.' > "$INTAKE_NOTE_PATH"
+          elif [ "$review_rc" -ne 0 ]; then
+            echo "::error::AI review blocked this recipe (exit $review_rc); high findings must be resolved deterministically before intake proceeds."
+            exit "$review_rc"
           fi
       - name: Request bounded recipe patch (LLM fallback only)
         if: needs.authorize.outputs.source_type == 'github'
@@ -332,7 +344,12 @@ jobs:
             note 'The AI patch passed validation and was applied to the deterministic recipe.'
           else
             reason=$(tail -1 "$RUNNER_TEMP/ai-apply.log")
-            cp -a "$RUNNER_TEMP/deterministic-recipe/." "packages/$PKGBASE/"
+            # Delete-sync, not an overlay copy: files the rejected AI patch
+            # added must not survive into the deterministic recipe.
+            case "$PKGBASE" in ''|*/*|.|..) echo "unsafe pkgbase: $PKGBASE" >&2; exit 1;; esac
+            rm -rf -- "packages/$PKGBASE"
+            cp -a "$RUNNER_TEMP/deterministic-recipe" "packages/$PKGBASE"
+            diff -r "$RUNNER_TEMP/deterministic-recipe" "packages/$PKGBASE"
             note "The AI patch was rejected (${reason:-validation failed}); the deterministic recipe is used."
           fi
       - name: Cache pacman packages and sources
@@ -341,10 +358,11 @@ jobs:
           path: |
             .cache/pacman-pkg
             .cache/srcdest/${{ needs.authorize.outputs.pkgbase }}
-          key: arch-build-${{ needs.authorize.outputs.pkgbase }}
+          key: arch-build-${{ needs.authorize.outputs.pkgbase }}--${{ hashFiles(format('packages/{0}/.SRCINFO', needs.authorize.outputs.pkgbase)) }}
+          # Same-package fallback only: the -- delimiter stops pkgbase foo
+          # prefix-matching foo-bar's cache (cross-package restore).
           restore-keys: |
-            arch-build-${{ needs.authorize.outputs.pkgbase }}-
-            arch-build-
+            arch-build-${{ needs.authorize.outputs.pkgbase }}--
       - name: Build and validate candidate in a secretless Arch container
         env:
           PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
@@ -403,7 +421,12 @@ jobs:
             exit 1
           fi
           echo '::warning::the candidate failed the Arch build; retrying with the deterministic recipe'
-          cp -a "$RUNNER_TEMP/deterministic-recipe/." "packages/$PKGBASE/"
+          # Delete-sync, not an overlay copy: files the failed candidate
+          # added must not survive into the deterministic recipe.
+          case "$PKGBASE" in ''|*/*|.|..) echo "unsafe pkgbase: $PKGBASE" >&2; exit 1;; esac
+          rm -rf -- "packages/$PKGBASE"
+          cp -a "$RUNNER_TEMP/deterministic-recipe" "packages/$PKGBASE"
+          diff -r "$RUNNER_TEMP/deterministic-recipe" "packages/$PKGBASE"
           build_candidate fallback
           printf '%s\n' 'The AI-adjusted candidate failed the Arch build; the deterministic recipe was built and validated instead.' >> "$INTAKE_NOTE_PATH"
       - name: Prepare pull request description
@@ -462,6 +485,7 @@ jobs:
           title: 'Add package ${{ needs.authorize.outputs.pkgbase }}'
           commit-message: 'feat: add package ${{ needs.authorize.outputs.pkgbase }}'
           body-path: ${{ runner.temp }}/package-pr-body.md
+          add-paths: packages/**
       - name: Start the branch build check
         id: dispatch
         if: steps.pr.outcome == 'success'

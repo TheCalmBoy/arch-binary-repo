@@ -22,7 +22,9 @@ import package_metadata  # noqa: E402
 
 AUR_RPC = "https://aur.archlinux.org/rpc/?v=5&type=search&arg={name}"
 AUR_PKGBUILD = "https://aur.archlinux.org/cgit/aur.git/plain/PKGBUILD?h={name}"
-GITHUB_SEARCH = "https://api.github.com/search/repositories?q={name}+in:name&sort=stars&per_page=5"
+# Wide enough that an exact-name repository is not crowded out of the
+# results by more-starred lookalikes before exactness is even checked.
+GITHUB_SEARCH = "https://api.github.com/search/repositories?q={name}+in:name&sort=stars&per_page=30"
 GITHUB_RELEASE = "https://api.github.com/repos/{repo}/releases/latest"
 NOISE = {"app", "desktop", "client", "the", "for", "linux"}
 TIER_NATIVE, TIER_ARCHIVE, TIER_DEB, TIER_RPM, TIER_APPIMAGE = 1, 2, 3, 4, 5
@@ -37,7 +39,10 @@ def normalise(name):
 
 def _get(url, accept="application/vnd.github+json", token=None):
     headers = {"Accept": accept, "User-Agent": "arch-binary-repo-intake/1"}
-    if token and urllib.parse.urlparse(url).hostname == "api.github.com":
+    parsed = urllib.parse.urlparse(url)
+    # Exact host and scheme only: a substring check would hand the token to
+    # api.github.com.evil.example or evil.example/?api.github.com.
+    if token and parsed.scheme == "https" and parsed.hostname == "api.github.com":
         headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(request, timeout=30) as response:
@@ -51,9 +56,16 @@ def aur_candidates(name, token=None):
         payload = json.loads(_get(AUR_RPC.format(name=urllib.parse.quote(name)), token=token))
     except (urllib.error.URLError, ValueError, TimeoutError):
         return found
-    results = sorted(payload.get("results") or [],
+    if not isinstance(payload, dict) or not isinstance(payload.get("results"), list):
+        return found
+
+    def votes(item):
+        value = item.get("NumVotes")
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+
+    results = sorted((item for item in payload["results"] if isinstance(item, dict)),
                      key=lambda item: (item.get("Name") != name,
-                                       -(item.get("NumVotes") or 0), item.get("Name") or ""))
+                                       -votes(item), str(item.get("Name") or "")))
     for item in results[:4]:
         pkgbase = item.get("Name")
         if not pkgbase:
@@ -67,7 +79,7 @@ def aur_candidates(name, token=None):
         found.append({
             "pkgbase": pkgbase,
             "version": item.get("Version"),
-            "votes": item.get("NumVotes") or 0,
+            "votes": votes(item),
             "build_method": build_method,
             "description": (item.get("Description") or "")[:160],
         })
@@ -76,7 +88,11 @@ def aur_candidates(name, token=None):
 
 def candidate_for_repo(full_name, token=None):
     """Best x86_64 Linux artifact from one named GitHub repository."""
-    return _candidate_from_repos([{"full_name": full_name, "stargazers_count": 0}], token)
+    if not isinstance(full_name, str) or not re.fullmatch(
+            r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", full_name):
+        return None
+    return _candidate_from_repos(
+        [{"full_name": full_name, "stargazers_count": 0, "_exact": True}], token)
 
 
 def github_candidate(name, token=None):
@@ -84,45 +100,81 @@ def github_candidate(name, token=None):
 
     An exact normalised repository-name match beats a more-starred
     lookalike: a bare name request must not silently build a typosquat.
+    If an exact-name repository exists but has no usable release, this
+    fails closed (``None``) instead of falling through to a lookalike —
+    the exact repository failing is evidence, not an invitation to guess.
+    A non-exact pick is only made when no exact repository exists at all,
+    and it is flagged ``exact: False`` in the candidate.
     """
     try:
         search = json.loads(_get(GITHUB_SEARCH.format(name=urllib.parse.quote(name)), token=token))
     except (urllib.error.URLError, ValueError, TimeoutError):
         return None
-    items = sorted(search.get("items") or [],
-                   key=lambda repo: normalise(str(repo.get("full_name", "")).split("/")[-1]) != name)
+    if not isinstance(search, dict) or not isinstance(search.get("items"), list):
+        return None
+    items = []
+    for repo in search["items"]:
+        if not isinstance(repo, dict) or not isinstance(repo.get("full_name"), str):
+            continue
+        exact = normalise(repo["full_name"].split("/")[-1]) == name
+        items.append({**repo, "_exact": exact})
+    items.sort(key=lambda repo: not repo["_exact"])
+    exact_items = [repo for repo in items if repo["_exact"]]
+    if exact_items:
+        return _candidate_from_repos(exact_items[:3], token)
     return _candidate_from_repos(items[:3], token)
 
 
-def _candidate_from_repos(repos, token=None):
-    for repo in repos:
-        full_name = repo.get("full_name")
-        if not full_name:
-            continue
-        try:
-            release = json.loads(_get(GITHUB_RELEASE.format(repo=full_name), token=token))
-        except (urllib.error.URLError, ValueError, TimeoutError):
-            continue
-        assets = [asset for asset in release.get("assets") or [] if asset.get("name")]
-        if not assets:
-            continue
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
+_SELECTOR = None
+
+
+def _selector_module():
+    global _SELECTOR
+    if _SELECTOR is None:
         import importlib.util
         spec = importlib.util.spec_from_file_location(
             "select_artifact", Path(__file__).with_name("select-artifact.py"))
         if spec is None or spec.loader is None:
-            break
-        selector = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = selector
-        spec.loader.exec_module(selector)
-        ranked = selector.rank_assets([{"tag_name": release.get("tag_name"),
-                                        "assets": assets}])
-        selected = ranked.get("selected") or {}
-        if not selected.get("name"):
+            raise ImportError("cannot load select-artifact.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        _SELECTOR = module
+    return _SELECTOR
+
+
+def _candidate_from_repos(repos, token=None):
+    for repo in repos:
+        if not isinstance(repo, dict):
             continue
+        full_name = repo.get("full_name")
+        if not isinstance(full_name, str) or not re.fullmatch(
+                r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", full_name):
+            continue
+        quoted = "/".join(urllib.parse.quote(part, safe="") for part in full_name.split("/"))
+        try:
+            release = json.loads(_get(GITHUB_RELEASE.format(repo=quoted), token=token))
+        except (urllib.error.URLError, ValueError, TimeoutError):
+            continue
+        if not isinstance(release, dict) or not isinstance(release.get("assets"), list):
+            continue
+        assets = [asset for asset in release["assets"]
+                  if isinstance(asset, dict) and asset.get("name")]
+        if not assets:
+            continue
+        try:
+            ranked = _selector_module().rank_assets(
+                [{"tag_name": release.get("tag_name"), "assets": assets}])
+        except (ImportError, ValueError, TypeError):
+            return None
+        selected = ranked.get("selected") if isinstance(ranked, dict) else None
+        if not isinstance(selected, dict) or not selected.get("name"):
+            continue
+        stars = repo.get("stargazers_count")
         return {
             "repo": full_name,
-            "stars": repo.get("stargazers_count") or 0,
+            "exact": bool(repo.get("_exact")),
+            "stars": stars if isinstance(stars, (int, float)) else 0,
             "tag": release.get("tag_name"),
             "asset_name": selected["name"],
             "tier": selected.get("tier"),
@@ -132,15 +184,36 @@ def _candidate_from_repos(repos, token=None):
     return None
 
 
-def choose(aur, github):
-    """Decide the source. Pure, so the rule is testable without a network."""
-    binary = next((item for item in aur if item["build_method"] == "upstream_binary"), None)
-    source = next((item for item in aur if item["build_method"] == "source_build"), None)
+def choose(aur, github, name=None):
+    """Decide the source. Pure, so the rule is testable without a network.
+
+    Only an AUR entry named exactly ``name`` or ``name-bin`` may be picked.
+    AUR search is a substring search: ``git-lfs-bin`` is not a repack of
+    ``git``, and a substring binary must never beat the exact-name source
+    recipe. Substring hits stay in the evidence list, never the pick.
+    Without ``name``, the first AUR entry (aur_candidates sorts exact
+    first) defines the name, preserving the old call shape.
+    """
+    aur = [item for item in (aur or []) if isinstance(item, dict) and item.get("pkgbase")]
+    if name:
+        wanted = {name, f"{name}-bin"}
+    elif aur:
+        base = str(aur[0]["pkgbase"]).removesuffix("-bin")
+        wanted = {base, f"{base}-bin"}
+    else:
+        wanted = set()
+    eligible = [item for item in aur if item["pkgbase"] in wanted]
+    binary = next((item for item in eligible if item.get("build_method") == "upstream_binary"), None)
+    source = next((item for item in eligible if item.get("build_method") == "source_build"), None)
+    unknown = next((item for item in eligible if item.get("build_method") == "unknown"), None)
+    exact_note = "" if not github or github.get("exact", True) else \
+        " (non-exact repository name match; no exact-name repository exists)"
 
     if github and github.get("tier") in (TIER_NATIVE, TIER_ARCHIVE):
         return ("github", github,
                 f"{github['repo']} ships {github['asset_name']} — the vendor's own "
-                f"{'Arch package' if github['tier'] == TIER_NATIVE else 'archive'}, so no recipe needs to be written")
+                f"{'Arch package' if github['tier'] == TIER_NATIVE else 'archive'}, so no recipe needs to be written"
+                + exact_note)
     if binary:
         return ("aur", binary,
                 f"the AUR already repacks the vendor binary as {binary['pkgbase']} "
@@ -148,10 +221,27 @@ def choose(aur, github):
     if github and github.get("tier") in (TIER_DEB, TIER_RPM, TIER_APPIMAGE):
         return ("github", github,
                 f"no binary AUR recipe exists; {github['repo']} ships {github['asset_name']} "
-                f"({github.get('reason') or 'best ranked artifact'}), which this repository can repackage")
+                f"({github.get('reason') or 'best ranked artifact'}), which this repository can repackage"
+                + exact_note)
     if source:
         return ("aur", source,
                 f"the only recipe is {source['pkgbase']} ({source['version']}), a source build")
+    if github and github.get("tier") == 6:
+        # Unmarked archive: no Linux/arch marker, the source-tarball shape.
+        # Never an autonomous pick from a bare name.
+        return (None, None,
+                f"{github['repo']} only ships an unmarked archive "
+                f"({github['asset_name']}) with no Linux/architecture marker; "
+                "refusing to guess it is a prebuilt Linux artifact")
+    if unknown:
+        return (None, None,
+                f"an AUR recipe exists ({unknown['pkgbase']}) but its build method "
+                "could not be verified; refusing to guess")
+    if aur:
+        names = ", ".join(str(item["pkgbase"]) for item in aur[:4])
+        return (None, None,
+                f"only substring AUR matches were found ({names}); none is the "
+                "exact package, and no usable GitHub release asset was found")
     return (None, None, "no AUR recipe and no usable GitHub release asset was found")
 
 
@@ -159,9 +249,11 @@ def resolve(name, token=None):
     normalised = normalise(name)
     if normalised.endswith("-bin"):
         normalised = normalised[:-4]
+    if not normalised:
+        raise ValueError(f"invalid package name: {name!r}")
     aur = aur_candidates(normalised, token=token)
     github = github_candidate(normalised, token=token)
-    kind, pick, reason = choose(aur, github)
+    kind, pick, reason = choose(aur, github, name=normalised)
     resolution = {"query": name, "normalised": normalised, "source_type": kind,
                   "reason": reason, "aur": aur, "github": github}
     if kind == "aur" and pick:

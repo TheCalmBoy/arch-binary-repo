@@ -7,26 +7,35 @@ choice for a PR body or a workflow log.
 
 Rules, in the order they are applied
 ------------------------------------
-1. Release gate. Assets of draft releases are never eligible. A stable release
-   is preferred over a prerelease: prereleases only win the tier when that tier
-   has no asset in any stable release.
-2. Never eligible: source snapshots (``-src``/``-source``), Windows and macOS
-   installers (``.exe``/``.msi``/``.dmg``/``.pkg``), Android packages
-   (``.apk``), archives that are not installers (``.zip``/``.7z``), updater
-   metadata (``.blockmap``/``.zsync``), signatures and checksum files
+1. Release gate. Assets of draft releases are never eligible. Stability is
+   compared before tier: every eligible stable asset ranks before every
+   prerelease asset, whatever the tiers.
+2. Never eligible: source snapshots (``-src``/``-source``), foreign-OS builds
+   (Windows/macOS/FreeBSD/OpenBSD/NetBSD/DragonFly/Solaris/illumos/Android/
+   iOS/AIX/HP-UX tokens, at any tier), Windows and macOS installers
+   (``.exe``/``.msi``/``.dmg``/``.pkg``), Android packages (``.apk``), archives
+   that are not installers (``.zip``/``.7z``), updater metadata
+   (``.blockmap``/``.zsync``), signatures and checksum files
    (``.sig``/``.asc``/``.sha256``/``.sha256sums``/``.sha512``/``.md5``/
-   ``.txt``), browser extension bundles (``.crx``/``.xpi``), assets without a
-   download URL, and builds for a different CPU family (``aarch64``/``arm64``,
-   ``i386``/``i686``, ``armv7``/``armhf``, ``riscv64``, ``ppc64le``, ``s390x``).
+   ``.txt``), browser extension bundles (``.crx``/``.xpi``), zero-byte or
+   still-uploading assets, assets without an https download URL, names with
+   control characters or path separators, and builds for a different CPU
+   family (``aarch64``/``arm64``, ``386``/``i386``/``i686``, ``arm``/``armv7``/
+   ``armhf``, ``mips*``, ``riscv*``, ``ppc*``, ``s390*``, ``loong*``,
+   ``sparc*``, ``ia64``). An unknown ``wanted_arch`` raises ``ValueError``
+   instead of failing open.
 3. Tier order (lower wins): 1 native Arch package (``.pkg.tar.zst`` /
    ``.pkg.tar.xz``); 2 generic Linux archive (``.tar.gz`` / ``.tar.xz`` /
-   ``.tar.zst`` that is not macOS- or Windows-specific); 3 ``.deb``; 4 ``.rpm``;
-   5 ``.AppImage``.
-4. Within a tier: newest non-draft release first, then a name matching
-   ``wanted_arch`` over an arch-neutral name, then the application package over
-   a ``-debug``/``-dbg`` package, then the larger file, then the name
-   alphabetically. Ordering never depends on input order, hashing or set
-   iteration.
+   ``.tar.zst`` carrying a ``linux`` token or the wanted-arch token);
+   3 ``.deb``; 4 ``.rpm``; 5 ``.AppImage``; 6 unmarked archive (no OS or arch
+   marker — the classic source-tarball shape, so it never beats a marked
+   Linux package).
+4. Within a stability class and tier: newest non-draft release first, then a
+   name matching ``wanted_arch`` over an arch-neutral name, then the
+   application package over a ``-debug``/``-dbg`` package, then the larger
+   file, then the name and URL alphabetically. Releases and assets are sorted
+   before any cap is applied, so ordering never depends on input order,
+   hashing or set iteration.
 
 Everything except ``main`` is pure: no I/O, no network, no wall clock. Output
 lists are capped (``MAX_RANKED`` / ``MAX_REJECTED`` / ``MAX_NOTES``) and input
@@ -35,7 +44,9 @@ scanning is bounded (``MAX_RELEASES`` / ``MAX_ASSETS_PER_RELEASE`` /
 """
 
 import argparse
+import datetime
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -51,6 +62,7 @@ TIER_GENERIC = 2
 TIER_DEB = 3
 TIER_RPM = 4
 TIER_APPIMAGE = 5
+TIER_UNMARKED = 6
 
 TIER_LABELS = {
     TIER_NATIVE: "native Arch package",
@@ -58,6 +70,7 @@ TIER_LABELS = {
     TIER_DEB: "Debian package (.deb)",
     TIER_RPM: "RPM package (.rpm)",
     TIER_APPIMAGE: "AppImage",
+    TIER_UNMARKED: "unmarked archive (no Linux/arch marker)",
 }
 
 TIER_GAP = {
@@ -66,6 +79,7 @@ TIER_GAP = {
     TIER_DEB: "no native Arch package or generic archive available",
     TIER_RPM: "no native Arch package, generic archive or .deb available",
     TIER_APPIMAGE: "no native Arch package, generic archive, .deb or .rpm available",
+    TIER_UNMARKED: "no marked Linux artifact available; only an unmarked archive",
 }
 
 NATIVE_ARCH_SUFFIXES = (".pkg.tar.zst", ".pkg.tar.xz")
@@ -94,29 +108,52 @@ REJECTED_SUFFIXES = (
 )
 
 SOURCE_TOKENS = ("src", "source", "sources")
-DEBUG_TOKENS = ("debug", "dbg", "debuginfo", "debugsymbols")
+DEBUG_TOKENS = ("debug", "dbg", "debuginfo", "debugsymbols", "dbgsym",
+                "debugsource", "symbols")
 
-WINDOWS_TOKENS = ("windows", "win32", "win64", "win", "mingw", "msvc", "cygwin")
-MACOS_TOKENS = ("darwin", "macos", "mac-os", "osx", "apple", "mac", "universal")
+# Foreign-OS tokens reject at every tier. Bare win/mac/apple/universal are
+# deliberately absent: they eat real application names (apple-music,
+# universal-linux) while windows/macos/darwin already cover the real thing.
+FOREIGN_OS_TOKENS = (
+    ("windows", "Windows"), ("win32", "Windows"), ("win64", "Windows"),
+    ("mingw", "Windows"), ("msvc", "Windows"), ("cygwin", "Windows"),
+    ("darwin", "macOS"), ("macos", "macOS"), ("mac-os", "macOS"),
+    ("osx", "macOS"),
+    ("freebsd", "FreeBSD"), ("openbsd", "OpenBSD"), ("netbsd", "NetBSD"),
+    ("dragonfly", "DragonFly BSD"), ("solaris", "Solaris"),
+    ("illumos", "illumos"), ("android", "Android"), ("ios", "iOS"),
+    ("aix", "AIX"), ("hpux", "HP-UX"), ("hp-ux", "HP-UX"),
+)
 
 ARCH_FAMILIES = (
-    ("x86_64", ("x86-64", "amd64", "x64")),
-    ("aarch64", ("aarch64", "arm64", "armv8")),
-    ("i386", ("i386", "i686", "ia32", "x86-32")),
-    ("armv7", ("armv7", "armv7h", "armv6", "armv6h", "armhf", "armel", "arm32")),
-    ("riscv64", ("riscv64",)),
-    ("ppc64le", ("ppc64le", "powerpc64le")),
-    ("s390x", ("s390x",)),
+    ("x86_64", ("x86-64", "amd64", "x64", "amd64v2", "amd64v3", "amd64v4")),
+    ("aarch64", ("aarch64", "arm64", "armv8", "arm64e")),
+    ("i386", ("386", "i386", "i486", "i586", "i686", "ia32", "x86-32", "32bit")),
+    ("armv7", ("arm", "armv7", "armv7h", "armv7l", "armv6", "armv6h", "armv6l",
+               "armhf", "armhfp", "armel", "arm32", "aarch32")),
+    ("riscv64", ("riscv64", "riscv32", "riscv")),
+    ("ppc64le", ("ppc64le", "powerpc64le", "ppc64", "powerpc64", "ppc",
+                 "powerpc")),
+    ("s390x", ("s390x", "s390")),
+    ("mips", ("mips", "mipsel", "mipsle", "mips64", "mips64el", "mips64le")),
+    ("loongarch64", ("loongarch64", "loong64")),
+    ("sparc64", ("sparc64", "sparc")),
+    ("ia64", ("ia64",)),
 )
 
 ARCH_LABELS = {
     "x86_64": "x86_64/amd64",
     "aarch64": "arm64/aarch64",
-    "i386": "i386/i686",
-    "armv7": "armv7/armhf",
+    "i386": "386/i386/i686",
+    "armv7": "arm/armv7/armhf",
     "riscv64": "riscv64",
     "ppc64le": "ppc64le",
     "s390x": "s390x",
+    "mips": "mips",
+    "loongarch64": "loongarch64",
+    "sparc64": "sparc64",
+    "ia64": "ia64",
+    "any": "any",
 }
 
 
@@ -144,12 +181,28 @@ def _arch_label(family):
     return ARCH_LABELS.get(family, family)
 
 
+def _clean_text(value, limit=200):
+    """One-line, control-free rendering of upstream text for notes/reasons."""
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value or ""))
+    text = " ".join(text.split())
+    return text[:limit] + ("…" if len(text) > limit else "")
+
+
 def _resolve_arch(wanted_arch):
-    key = _normalize(wanted_arch).strip("-") or "x86-64"
+    """Resolve wanted_arch to a known family; fail closed on anything else."""
+    if wanted_arch is None or (isinstance(wanted_arch, str) and not wanted_arch.strip()):
+        wanted_arch = "x86_64"
+    if not isinstance(wanted_arch, str):
+        raise ValueError(f"invalid wanted_arch: {wanted_arch!r}")
+    key = _normalize(wanted_arch).strip("-")
+    if key in ("any", "noarch", "all"):
+        return "any", (), key
     for family, tokens in ARCH_FAMILIES:
-        if key in tokens:
+        if key == _normalize(family).strip("-") or key in tokens:
             return family, tokens, key
-    return key, (key,), key
+    raise ValueError(
+        f"unknown wanted_arch {wanted_arch!r}; known families: "
+        + ", ".join(family for family, _ in ARCH_FAMILIES) + ", any")
 
 
 def _arch_families_in(normalized):
@@ -162,13 +215,18 @@ def _arch_families_in(normalized):
     return hits
 
 
+_MAX_SIZE = 1 << 62
+
+
 def _asset_size(value):
     if isinstance(value, bool):
         return 0
     if isinstance(value, int):
-        return max(value, 0)
-    if isinstance(value, str) and value.strip().isdigit():
-        return int(value.strip())
+        return min(max(value, 0), _MAX_SIZE)
+    if isinstance(value, float) and value.is_integer():
+        return min(max(int(value), 0), _MAX_SIZE)
+    if isinstance(value, str) and value.strip().isdigit() and len(value.strip()) <= 18:
+        return min(int(value.strip()), _MAX_SIZE)
     return 0
 
 
@@ -176,18 +234,31 @@ def _published(value):
     return value.strip() if isinstance(value, str) else ""
 
 
+def _published_timestamp(value):
+    """Epoch seconds for an ISO-8601 published_at; unparseable is oldest."""
+    text = _published(value)
+    if not text:
+        return float("-inf")
+    try:
+        parsed = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return float("-inf")
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+    return parsed.timestamp()
+
+
 def _tier_for(lowered):
-    """Map a lowercase filename to (tier, kind, reject_reason)."""
-    if ".pkg.tar." in lowered:
-        if lowered.endswith(NATIVE_ARCH_SUFFIXES):
-            return TIER_NATIVE, "native Arch package", None
+    """Map a lowercase filename to (tier, kind, reject_reason). Suffix only:
+    ``w.appimage-tools.tar.gz`` is a tarball, not an AppImage."""
+    if lowered.endswith(NATIVE_ARCH_SUFFIXES):
+        return TIER_NATIVE, "native Arch package", None
+    if re.search(r"\.pkg\.tar\.[a-z0-9]+$", lowered):
         return (
             None,
             "",
             "Arch package with unsupported compression (only .pkg.tar.zst and .pkg.tar.xz)",
         )
-    if ".appimage" in lowered:
-        return TIER_APPIMAGE, "AppImage", None
     if lowered.endswith(GENERIC_SUFFIXES):
         return TIER_GENERIC, "generic Linux archive", None
     if lowered.endswith(".deb"):
@@ -206,6 +277,7 @@ def _classify(name, url, family, tokens, family_key):
         "arch_rank": None,
         "arch_note": "",
         "debug": False,
+        "musl": False,
         "kind": "",
         "reject": None,
     }
@@ -213,8 +285,12 @@ def _classify(name, url, family, tokens, family_key):
     stripped = name.strip()
     if not stripped:
         return dict(verdict, reject="asset has no filename")
+    if re.search(r"[\x00-\x1f\x7f/\\]", stripped):
+        return dict(verdict, reject="asset filename contains control characters or a path separator")
     if not url:
         return dict(verdict, reject="asset has no browser_download_url")
+    if not url.startswith("https://") or re.search(r"[\s\x00-\x1f\x7f]", url):
+        return dict(verdict, reject="asset browser_download_url is not a clean https URL")
 
     lowered = stripped.lower()
     normalized = _normalize(lowered)
@@ -230,28 +306,49 @@ def _classify(name, url, family, tokens, family_key):
         return dict(verdict, reject=reject)
     verdict = dict(verdict, tier=tier, kind=kind)
 
-    if tier == TIER_GENERIC:
-        for token in WINDOWS_TOKENS:
-            if _has_token(normalized, token):
-                return dict(verdict, reject="Windows-specific archive, not usable on Arch Linux")
-        for token in MACOS_TOKENS:
-            if _has_token(normalized, token):
-                return dict(verdict, reject="macOS-specific archive, not usable on Arch Linux")
+    # Foreign-OS builds are ineligible at every tier, not just generic
+    # archives: a freebsd/android tarball or a windows .deb is not a Linux
+    # package however it is wrapped.
+    for token, os_label in FOREIGN_OS_TOKENS:
+        if _has_token(normalized, token):
+            return dict(verdict, reject=f"{os_label}-specific artifact, not usable on Arch Linux")
 
     hits = _arch_families_in(normalized)
-    if _has_token(normalized, family_key) or family in hits:
-        verdict["arch_rank"] = 0
-        verdict["arch_note"] = f"name targets {label}"
+    if family == "any":
+        verdict["arch_rank"] = 1 if hits else 0
+        verdict["arch_note"] = (
+            f"name targets {_arch_label(hits[0])} (any architecture accepted)"
+            if hits else "name has no architecture marker (arch-neutral)")
+    elif family in hits:
+        foreign = [hit for hit in hits if hit != family]
+        if foreign:
+            verdict["arch_rank"] = 1
+            verdict["arch_note"] = (
+                f"name targets {label} and {_arch_label(foreign[0])} "
+                "(multi-arch or cross-tool name)")
+        else:
+            verdict["arch_rank"] = 0
+            verdict["arch_note"] = f"name targets {label}"
     elif hits:
         return dict(
             verdict,
             reject=f"architecture mismatch: targets {_arch_label(hits[0])}, wanted {label}",
         )
     else:
-        verdict["arch_rank"] = 1
+        verdict["arch_rank"] = 2
         verdict["arch_note"] = f"name has no architecture marker (arch-neutral for {label})"
 
+    # A generic archive only earns tier 2 with a Linux marker or the wanted
+    # architecture in its name. Fully unmarked (w-2.0.tar.gz, the source
+    # tarball shape) is demoted below every marked Linux package.
+    if tier == TIER_GENERIC:
+        marked = _has_token(normalized, "linux") or family in hits
+        if not marked:
+            verdict["tier"] = TIER_UNMARKED
+            verdict["kind"] = "unmarked archive (no Linux/arch marker)"
+
     verdict["debug"] = any(_has_token(normalized, token) for token in DEBUG_TOKENS)
+    verdict["musl"] = _has_token(normalized, "musl")
     return verdict
 
 
@@ -263,18 +360,24 @@ def _release_records(releases):
             malformed += 1
             continue
         assets = release.get("assets")
-        if not isinstance(assets, list):
+        if not isinstance(assets, (list, tuple)):
             assets = []
-        tag = str(release.get("tag_name") or "").strip() or f"<untagged #{position + 1}>"
+        # Only a real JSON bool counts: bool("false") is True, and a string
+        # flag must not silently turn a stable release into a prerelease.
+        for flag in ("draft", "prerelease"):
+            if flag in release and not isinstance(release[flag], bool):
+                malformed += 1
+        tag = _clean_text(release.get("tag_name")) or f"<untagged #{position + 1}>"
         records.append(
             {
                 "tag": tag,
-                "draft": bool(release.get("draft")),
-                "prerelease": bool(release.get("prerelease")),
+                "draft": release.get("draft") is True,
+                "prerelease": release.get("prerelease") is True,
                 "published_at": _published(release.get("published_at")),
+                "published_ts": _published_timestamp(release.get("published_at")),
                 "position": position,
                 "order": position,
-                "assets": assets,
+                "assets": list(assets),
             }
         )
     return records, malformed
@@ -282,21 +385,32 @@ def _release_records(releases):
 
 def _preference_order(records):
     """Stable releases first, then newest first, then tag: a total order."""
-    ordered = sorted(records, key=lambda record: (record["tag"], record["position"]))
-    ordered.sort(key=lambda record: record["published_at"], reverse=True)
-    ordered.sort(key=lambda record: record["draft"])
-    ordered.sort(key=lambda record: record["prerelease"])
-    return ordered
+    return sorted(
+        records,
+        key=lambda record: (
+            record["prerelease"],
+            record["draft"],
+            -record["published_ts"] if record["published_ts"] != float("-inf") else float("inf"),
+            record["tag"],
+            record["position"],
+        ),
+    )
 
 
 def _sort_key(candidate):
+    # Stability before tier: a prerelease never beats a stable asset of any
+    # tier. URL is the final tie-break so duplicate names are deterministic.
     return (
+        candidate["release_class"],
         candidate["tier"],
         candidate["release_order"],
         candidate["arch_rank"],
         candidate["debug"],
+        candidate["musl"],
         -candidate["size"],
+        candidate["name"].lower(),
         candidate["name"],
+        candidate["url"],
     )
 
 
@@ -309,8 +423,7 @@ def rank_assets(releases, wanted_arch="x86_64"):
     if isinstance(releases, str) or not isinstance(releases, (list, tuple)):
         raise TypeError("releases must be a JSON array of release objects")
 
-    wanted = str(wanted_arch or "").strip() or "x86_64"
-    family, tokens, family_key = _resolve_arch(wanted)
+    family, tokens, family_key = _resolve_arch(wanted_arch)
     label = _arch_label(family)
     notes = []
 
@@ -319,11 +432,13 @@ def rank_assets(releases, wanted_arch="x86_64"):
         notes.append(f"ignored {malformed_releases} malformed release entry/entries (not JSON objects)")
     if not releases:
         notes.append("release listing was empty")
-    if len(records) > MAX_RELEASES:
-        notes.append(f"release listing truncated to {MAX_RELEASES} of {len(records)} releases")
-        records = records[:MAX_RELEASES]
-
+    # Sort before capping: truncating in input order would make the choice
+    # depend on how the listing happened to be ordered.
     ordered = _preference_order(records)
+    if len(ordered) > MAX_RELEASES:
+        notes.append(f"release listing truncated to {MAX_RELEASES} of {len(ordered)} releases")
+        ordered = ordered[:MAX_RELEASES]
+        records = ordered
     for index, record in enumerate(ordered):
         record["order"] = index
 
@@ -345,7 +460,14 @@ def rank_assets(releases, wanted_arch="x86_64"):
         assets = record["assets"]
         if len(assets) > MAX_ASSETS_PER_RELEASE:
             truncated_releases += 1
-        for asset in assets[:MAX_ASSETS_PER_RELEASE]:
+        # Sort before capping, by (name, url), so which assets survive the
+        # per-release cap never depends on input order.
+        def _asset_sort_key(asset):
+            if not isinstance(asset, dict):
+                return ("", "")
+            return (str(asset.get("name") or ""), str(asset.get("browser_download_url") or ""))
+
+        for asset in sorted(assets, key=_asset_sort_key)[:MAX_ASSETS_PER_RELEASE]:
             if scanned >= MAX_TOTAL_ASSETS:
                 capped = True
                 break
@@ -355,24 +477,33 @@ def rank_assets(releases, wanted_arch="x86_64"):
                 continue
             name = str(asset.get("name") or "")
             url = str(asset.get("browser_download_url") or "")
+            size = _asset_size(asset.get("size"))
             verdict = _classify(name, url, family, tokens, family_key)
             reject = verdict["reject"]
+            if reject is None and size == 0:
+                reject = "zero-byte asset (empty or unfinished upload)"
+            state = asset.get("state")
+            if reject is None and state is not None and state != "uploaded":
+                reject = f"asset upload state is {_clean_text(state, 40)!r}, not 'uploaded'"
             if reject is None and record["draft"]:
                 reject = f"draft release {record['tag']} is never eligible"
             candidates.append(
                 {
-                    "name": name or f"<unnamed asset in {record['tag']}>",
+                    "name": name.strip() or f"<unnamed asset in {record['tag']}>",
+                    "display_name": _clean_text(name) or f"<unnamed asset in {record['tag']}>",
                     "url": url,
-                    "size": _asset_size(asset.get("size")),
+                    "size": size,
                     "tier": verdict["tier"],
                     "arch_rank": verdict["arch_rank"],
                     "arch_note": verdict["arch_note"],
                     "debug": verdict["debug"],
+                    "musl": verdict["musl"],
                     "kind": verdict["kind"],
                     "release_tag": record["tag"],
                     "release_kind": (
                         "draft" if record["draft"] else ("prerelease" if record["prerelease"] else "stable")
                     ),
+                    "release_class": 1 if record["prerelease"] else 0,
                     "release_order": record["order"],
                     "eligible": reject is None,
                     "reject": reject or "",
@@ -414,7 +545,7 @@ def rank_assets(releases, wanted_arch="x86_64"):
     if total > MAX_RANKED:
         notes.append(f"ranked list truncated to {MAX_RANKED} of {total} eligible assets")
     rejected = [
-        {"name": candidate["name"], "reason": candidate["reject"]}
+        {"name": candidate["display_name"], "reason": candidate["reject"]}
         for candidate in ineligible[:MAX_REJECTED]
     ]
     if len(ineligible) > MAX_REJECTED:
@@ -430,7 +561,7 @@ def rank_assets(releases, wanted_arch="x86_64"):
         else:
             reason = f"none of the {len(candidates)} candidate asset(s) is an eligible prebuilt artifact"
             if ineligible:
-                reason += f" (first rejection: {ineligible[0]['name']}: {ineligible[0]['reject']})"
+                reason += f" (first rejection: {ineligible[0]['display_name']}: {ineligible[0]['reject']})"
         notes.append(f"nothing selected: {reason}")
     else:
         reason = _tier_gap(best["tier"])
@@ -457,7 +588,7 @@ def rank_assets(releases, wanted_arch="x86_64"):
         if prerelease_assets:
             shown = ", ".join(prerelease_tags[:3])
             notes.append(
-                f"stable release(s) exist, so prerelease asset(s) from {shown} rank after every stable asset of the same tier"
+                f"stable release(s) exist, so prerelease asset(s) from {shown} rank after every stable asset, whatever the tier"
             )
 
     if best is not None:
@@ -465,7 +596,7 @@ def rank_assets(releases, wanted_arch="x86_64"):
             blocked = [candidate for candidate in ineligible if candidate["tier"] == tier]
             if not blocked:
                 continue
-            names = ", ".join(candidate["name"] for candidate in blocked[:3])
+            names = ", ".join(candidate["display_name"] for candidate in blocked[:3])
             more = "" if len(blocked) <= 3 else f" and {len(blocked) - 3} more"
             notes.append(
                 f"tier {tier} ({TIER_LABELS[tier]}) had {len(blocked)} candidate(s) but none eligible: "
@@ -476,10 +607,12 @@ def rank_assets(releases, wanted_arch="x86_64"):
             candidate for candidate in eligible if candidate["debug"] and candidate["tier"] == best["tier"]
         ]
         if skipped_debug and not best["debug"]:
-            names = ", ".join(candidate["name"] for candidate in skipped_debug[:3])
+            names = ", ".join(candidate["display_name"] for candidate in skipped_debug[:3])
             notes.append(f"preferred the application package over debug/symbol asset(s): {names}")
 
-        same_tier = [candidate for candidate in eligible if candidate["tier"] == best["tier"]]
+        same_tier = [candidate for candidate in eligible
+                     if candidate["tier"] == best["tier"]
+                     and candidate["release_class"] == best["release_class"]]
         others = [candidate for candidate in same_tier if candidate is not best]
         if others:
             largest_other = max(candidate["size"] for candidate in others)
@@ -492,7 +625,7 @@ def rank_assets(releases, wanted_arch="x86_64"):
                 tied = [candidate for candidate in others if candidate["size"] == largest_other]
                 notes.append(
                     f"tier {best['tier']} assets tied on size ({best['size']} bytes); "
-                    f"{best['name']} won by name order over {tied[0]['name']}"
+                    f"{best['display_name']} won by name order over {tied[0]['display_name']}"
                 )
 
         if (
@@ -516,11 +649,14 @@ def rank_assets(releases, wanted_arch="x86_64"):
 
 def explain_selection(result):
     """Render a one-line human summary, short enough for a PR body."""
-    selected = (result or {}).get("selected")
-    reason = str((result or {}).get("reason") or "").strip().rstrip(".")
-    if selected is None:
+    if not isinstance(result, dict):
+        result = {}
+    selected = result.get("selected")
+    reason = _clean_text(result.get("reason"), 400).rstrip(".")
+    if not isinstance(selected, dict) or not selected.get("name"):
         return f"No eligible artifact selected: {reason or 'no assets matched the ranking policy'}."
-    return f"Selected {selected['name']} (tier {selected['tier']}): {reason or 'best available tier'}."
+    return (f"Selected {_clean_text(selected['name'])} (tier {selected.get('tier', '?')}): "
+            f"{reason or 'best available tier'}.")
 
 
 def main(argv=None):

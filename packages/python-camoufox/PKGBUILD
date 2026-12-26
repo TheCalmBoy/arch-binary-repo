@@ -3,12 +3,19 @@
 pkgname=python-camoufox
 _name=camoufox
 pkgver=0.5.11
-pkgrel=1
+pkgrel=2
 pkgdesc="Wraps around Playwright's API to help automatically generate & inject unique device characteristics (OS, CPU info, navigator, fonts, headers, screen dimensions, viewport size, WebGL, addons, etc.) into Camoufox."
 arch=(any)
 url="https://pypi.org/project/camoufox/"
 license=(MIT)
-depends=(python)
+# Upstream 0.5.11 is a deprecation shim: camoufox/__init__.py imports
+# camoucore.camoufox and its metadata Requires-Dist camoucat>=0.5.10.
+# There is no python-camoucat package in this repo (or Arch), so this
+# package cannot work as shipped; python-playwright is the only real
+# dependency that exists. No check() gate: one broken package must not
+# wedge publishing for the whole repo. Real fix (maintainer choice):
+# add a python-camoucat package and depend on it, or drop this package.
+depends=(python python-playwright)
 makedepends=(python-build python-installer python-wheel python-poetry)
 source=("https://pypi.org/packages/source/${_name:0:1}/$_name/$_name-$pkgver.tar.gz")
 sha256sums=('e041e9fd9528a03523ed1a51f63920e9abed0ab3e9241b734567d98de9e93449')
@@ -17,6 +24,7 @@ build() {
     cd $_name-$pkgver
     python -m build --wheel --no-isolation
 }
+
 
 package() {
     cd $_name-$pkgver

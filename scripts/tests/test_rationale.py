@@ -105,5 +105,37 @@ def _fixed():
     return datetime.datetime(2026, 12, 14, tzinfo=datetime.timezone.utc)
 
 
+
+class SanitizeAndBudgetTests(unittest.TestCase):
+    def test_markdown_ansi_and_bidi_payloads_are_neutralised(self):
+        cleaned = rationale.validate({
+            "intent": "x ![pwn](https://evil.example/x.png) [click](y) "
+                      "\x1b[31mred\u202espoof <b>bold</b>",
+            "decisions": [{"change": "c", "reason": "r"}]})
+        intent = cleaned["intent"]
+        self.assertNotIn("![", intent)
+        self.assertNotIn("[click]", intent)
+        self.assertNotIn("\x1b", intent)
+        self.assertNotIn("\u202e", intent)
+        self.assertNotIn("<b>", intent)
+
+    def test_multibyte_rationale_never_empties_the_file(self):
+        big = {"intent": "\u6f22" * 300,
+               "decisions": [{"change": "\u6f22" * 200, "reason": "\u6f22" * 200}] * 6,
+               "rejected": [{"option": "\u6f22" * 200, "reason": "\u6f22" * 200}] * 6,
+               "risks": ["\u6f22" * 200] * 6}
+        merged = rationale.merge("", rationale.render_section(
+            "big", rationale.validate(big), when=_fixed()))
+        self.assertLessEqual(len(merged.encode("utf-8")), rationale.MAX_BYTES)
+        self.assertIn("Intent", merged)
+        self.assertGreater(len(merged), len(rationale.HEADER) + 100)
+
+    def test_falsy_non_list_fields_are_refused(self):
+        for field, value in (("decisions", ""), ("rejected", 0), ("risks", {})):
+            with self.assertRaises(rationale.RationaleError, msg=field):
+                rationale.validate({"intent": "x", field: value,
+                                    "decisions": [{"change": "c", "reason": "r"}]
+                                    if field != "decisions" else value})
+
 if __name__ == "__main__":
     unittest.main()

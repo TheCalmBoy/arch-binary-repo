@@ -1,7 +1,7 @@
 pkgbase = hiddify-desktop-bin
 	pkgdesc = Multi-platform auto-proxy client supporting Sing-box, X-ray, TUIC, Hysteria, Reality, Trojan, SSH, and more. Open-source, secure, and ad-free.
 	pkgver = 5.9.15
-	pkgrel = 1
+	pkgrel = 2
 	url = https://github.com/hiddify/hiddify-app
 	install = hiddify-desktop-bin.install
 	arch = x86_64
@@ -32,6 +32,7 @@ pkgbase = hiddify-desktop-bin
 	depends = pango
 	depends = wayland
 	depends = xdg-utils
+	makedepends = patchelf
 	optdepends = gnome-shell-extension-appindicator: system tray icon in GNOME
 	optdepends = nftables: required for TUN mode firewall rules
 	optdepends = systemd: required for HiddifyTunnelService
@@ -53,6 +54,6 @@ pkgbase = hiddify-desktop-bin
 	source = hiddify-desktop-5.9.15.deb::https://github.com/hiddify/hiddify-app/releases/download/v5.9.15/Hiddify-Debian-x64.deb
 	source = hiddify-desktop-bin.install
 	sha256sums = f90762994b274e0b51c871739f4b6bc8ea7cda3139f897efc49e101fc5c00d77
-	sha256sums = e7b5e75683e0a50b98471c8acb6ed5fc641428475aba9e3c2a80ec54f11b196d
+	sha256sums = fab9f043329f84de8a66520696996326b7da05ce495ef5e8752e0a52a159b605
 
 pkgname = hiddify-desktop-bin

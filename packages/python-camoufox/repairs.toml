@@ -1,0 +1,9 @@
+# Repairs this repository applies on top of the upstream recipe.
+# Re-applied automatically whenever an AUR refresh replaces the recipe.
+# An overlay entry copies overlay/<value> over the upstream file.
+# Remove an entry once upstream carries the same change.
+
+[[repair]]
+kind = "depends"
+value = "python-playwright"
+reason = "camoufox wraps Playwright's API and imports it at runtime; the upstream recipe declares only python"

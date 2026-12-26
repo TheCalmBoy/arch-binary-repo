@@ -77,6 +77,94 @@ class GateTests(unittest.TestCase):
         self.assertEqual(reason, "forced")
 
 
+
+class DigestHardeningTests(unittest.TestCase):
+    def test_digest_stream_is_unambiguous(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            (folder / "a").write_bytes(b"xb\0y")
+            left = build_gate.recipe_digest(folder)
+            (folder / "a").write_bytes(b"x")
+            (folder / "b").write_bytes(b"y")
+            self.assertNotEqual(left, build_gate.recipe_digest(folder))
+
+    def test_owned_names_below_the_root_are_recipe_content(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            (folder / "sub").mkdir()
+            (folder / "sub" / "repairs.toml").write_text("one", encoding="utf-8")
+            before = build_gate.recipe_digest(folder)
+            (folder / "sub" / "repairs.toml").write_text("two", encoding="utf-8")
+            self.assertNotEqual(before, build_gate.recipe_digest(folder))
+
+    def test_mode_change_changes_the_digest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            script = folder / "build.sh"
+            script.write_text("make\n", encoding="utf-8")
+            before = build_gate.recipe_digest(folder)
+            script.chmod(0o755)
+            self.assertNotEqual(before, build_gate.recipe_digest(folder))
+
+    def test_malformed_entries_raise_value_error(self):
+        with self.assertRaises(ValueError):
+            build_gate.needs_build("graftcp", "http://unused", entries=["oops"])
+
+    def test_unknown_aur_version_builds_instead_of_freezing(self):
+        folder = REPO / "packages" / "graftcp"
+        digest = build_gate.recipe_digest(folder)
+        entries = [{"pkgbase": "graftcp", "name": "graftcp",
+                    "version": "0.11.1-1", "recipe_hash": digest}]
+        with mock.patch.object(build_gate, "latest_aur_version", return_value=None):
+            needed, reason = build_gate.needs_build(
+                "graftcp", "http://unused", entries=entries)
+        self.assertTrue(needed)
+        self.assertIn("AUR", reason)
+
+
+class DigestMigrationTests(unittest.TestCase):
+    """B1: pre-v2 hashes rebuild once, never read as unchanged."""
+
+    def test_v1_and_legacy_hashes_trigger_migration_build(self):
+        folder = REPO / "packages" / "graftcp"
+        for digest in (build_gate.v1_digest(folder),
+                       build_gate.legacy_digest(folder)):
+            needed, reason = build_gate.needs_build(
+                "graftcp", "http://unused",
+                entries=[{"pkgbase": "graftcp", "name": "graftcp",
+                          "version": "0.11.1-1", "recipe_hash": digest}])
+            self.assertTrue(needed)
+            self.assertIn("migration", reason)
+
+    def test_payload_owned_name_change_is_not_blind(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "sub").mkdir()
+            (folder / "sub" / "package.toml").write_text("one")
+            v1_before = build_gate.v1_digest(folder)
+            (folder / "sub" / "package.toml").write_text("two")
+            # v1 cannot see the change; v2 can, and needs_build only
+            # accepts v2 as unchanged.
+            self.assertEqual(build_gate.v1_digest(folder), v1_before)
+            self.assertNotEqual(build_gate.recipe_digest(folder),
+                                v1_before)
+
+    def test_split_member_version_override_does_not_rebuild_forever(self):
+        folder = REPO / "packages" / "graftcp"
+        digest = build_gate.recipe_digest(folder)
+        entries = [
+            {"pkgbase": "graftcp", "name": "graftcp",
+             "version": "0.11.1-1", "recipe_hash": digest},
+            {"pkgbase": "graftcp", "name": "graftcp-tools",
+             "version": "9.9-1", "recipe_hash": digest},
+        ]
+        with mock.patch.object(build_gate, "latest_aur_version",
+                               return_value="0.11.1-1"):
+            needed, _ = build_gate.needs_build(
+                "graftcp", "http://unused", entries=entries)
+        self.assertFalse(needed)
+
+
 if __name__ == "__main__":
     unittest.main()
 

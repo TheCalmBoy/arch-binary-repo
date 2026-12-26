@@ -1,7 +1,7 @@
 pkgbase = python-camoufox
 	pkgdesc = Wraps around Playwright's API to help automatically generate & inject unique device characteristics (OS, CPU info, navigator, fonts, headers, screen dimensions, viewport size, WebGL, addons, etc.) into Camoufox.
 	pkgver = 0.5.11
-	pkgrel = 1
+	pkgrel = 2
 	url = https://pypi.org/project/camoufox/
 	arch = any
 	license = MIT
@@ -10,6 +10,7 @@ pkgbase = python-camoufox
 	makedepends = python-wheel
 	makedepends = python-poetry
 	depends = python
+	depends = python-playwright
 	source = https://pypi.org/packages/source/c/camoufox/camoufox-0.5.11.tar.gz
 	sha256sums = e041e9fd9528a03523ed1a51f63920e9abed0ab3e9241b734567d98de9e93449
 

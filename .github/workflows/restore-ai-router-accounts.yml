@@ -17,6 +17,9 @@ concurrency:
 
 jobs:
   restore:
+    # Recovery deploy only from main: a manual dispatch from a branch/tag
+    # must not ship unmerged code with the production secrets.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -1,0 +1,151 @@
+# hiddify-desktop-bin.install
+# Backs up the pre-4.1.1 data directory, whose database is incompatible
+# with current Hiddify. Scriptlets run as root, so the target user and
+# every path component are validated before anything is moved: the
+# username must look like a username, the home directory comes from
+# getent (never /home/$USER), and symlinked components are refused so
+# root cannot be redirected into another user's data.
+#
+# _backup_old_data returns: 0 = backed up or nothing to do,
+# 1 = backup was needed but failed (messages say so honestly).
+# It only ever moves data when the caller knows the data predates
+# 4.1.1 (post_upgrade from < 4.1.1, or installing a pre-4.1.1 build);
+# post_install of a current build cannot know the age of existing data,
+# so it warns and leaves current profiles/credentials exactly where
+# they are instead of moving live data aside on a reinstall.
+
+_old_data_dir=".local/share/app.hiddify.com"
+
+_backup_old_data() {
+    # $1 = "warn" to only report existing data, never move it.
+    local mode="${1:-move}"
+    local real_user="${SUDO_USER:-${DOAS_USER:-${USER:-}}}"
+    if [[ -z "$real_user" || "$real_user" == "root" ]]; then
+        real_user="$(logname 2>/dev/null || true)"
+    fi
+    if [[ -z "$real_user" || "$real_user" == "root" ]]; then
+        [[ "$mode" == "warn" ]] && return 0
+        echo "Warning: could not detect the real user; not touching any Hiddify data." >&2
+        echo "If ~/.local/share/app.hiddify.com predates Hiddify 4.1.1, move it aside yourself." >&2
+        return 1
+    fi
+    # The username comes from the environment and is only ever a getent
+    # lookup key (the home directory comes from passwd), but still reject
+    # anything that is not username-shaped (no slashes, whitespace, or
+    # leading dash) before it is used or echoed.  Uppercase, dotted, and
+    # SSSD-style user@domain names are valid usernames.
+    if [[ ! "$real_user" =~ ^[A-Za-z_][A-Za-z0-9_.@-]*$ ]]; then
+        [[ "$mode" == "warn" ]] && return 0
+        echo "Warning: refusing to act on suspicious username from environment." >&2
+        return 1
+    fi
+
+    local passwd_entry home_dir uid
+    passwd_entry="$(getent passwd "$real_user" 2>/dev/null || true)"
+    if [[ -z "$passwd_entry" ]]; then
+        [[ "$mode" == "warn" ]] && return 0
+        echo "Warning: user '$real_user' not found in passwd database; not touching any Hiddify data." >&2
+        return 1
+    fi
+    uid="$(printf '%s' "$passwd_entry" | cut -d: -f3)"
+    home_dir="$(printf '%s' "$passwd_entry" | cut -d: -f6)"
+    if [[ "$uid" == "0" || -z "$home_dir" || "$home_dir" != /* || ! -d "$home_dir" ]]; then
+        [[ "$mode" == "warn" ]] && return 0
+        echo "Warning: no usable home directory for '$real_user'; not touching any Hiddify data." >&2
+        return 1
+    fi
+
+    # Refuse symlinked components below the home directory: following
+    # one as root could move a different user's (or system's) data.
+    local component path="$home_dir"
+    local old_ifs="$IFS"
+    IFS='/'
+    for component in $_old_data_dir; do
+        path="$path/$component"
+        if [[ -L "$path" ]]; then
+            IFS="$old_ifs"
+            [[ "$mode" == "warn" ]] && return 0
+            echo "Warning: $path is a symlink; refusing to follow it as root." >&2
+            echo "Move the old Hiddify data aside yourself if it predates 4.1.1." >&2
+            return 1
+        fi
+    done
+    IFS="$old_ifs"
+    local old_path="$path"
+    if [[ ! -d "$old_path" ]]; then
+        return 0
+    fi
+    if [[ "$mode" == "warn" ]]; then
+        echo ":: Existing Hiddify data found at $old_path; leaving it untouched."
+        echo ":: Only data from before Hiddify 4.1.1 is incompatible; if yours"
+        echo ":: predates 4.1.1, move it aside yourself before starting Hiddify."
+        return 0
+    fi
+
+    # Collision-safe backup name: timestamp + PID, then a counter until
+    # the name is unused (a pre-existing directory or symlink at the
+    # target would make mv nest the data inside it instead).
+    local backup_path="${old_path}.backup.$(date +%Y%m%d_%H%M%S).$$"
+    local attempt=0
+    while [[ -e "$backup_path" || -L "$backup_path" ]]; do
+        attempt=$((attempt + 1))
+        backup_path="${old_path}.backup.$(date +%Y%m%d_%H%M%S).$$.$attempt"
+    done
+
+    echo ":: Found existing Hiddify data at:"
+    echo "   $old_path"
+    echo ":: Data from before Hiddify 4.1.1 is incompatible (SQLite error);"
+    echo ":: backing it up to:"
+    echo "   $backup_path"
+    if ! mv -- "$old_path" "$backup_path"; then
+        echo "Error: backup FAILED; your data is still at $old_path" >&2
+        echo "Move it aside yourself before starting Hiddify." >&2
+        return 1
+    fi
+    if [[ -e "$old_path" || ! -d "$backup_path" ]]; then
+        echo "Error: backup did not land where expected ($backup_path); check both paths." >&2
+        return 1
+    fi
+    echo ":: Backup completed: $backup_path"
+    echo ":: It may contain VPN profiles and credentials; delete it once"
+    echo ":: you no longer need it. Hiddify will start with fresh data."
+    return 0
+}
+
+_tun_setup_info() {
+    echo ":: For TUN mode: /dev/net/tun must exist (modprobe tun if not),"
+    echo ":: disable Hiddify's system proxy, and stop other VPN/TUN clients"
+    echo ":: first. Docs: https://github.com/hiddify/hiddify-app"
+}
+
+post_install() {
+    # $1 = new version.  Existing data on a fresh install/reinstall may
+    # be current-format profiles and credentials; only a pre-4.1.1 build
+    # being installed justifies moving it, anything else warns only.
+    local cmp
+    cmp="$(vercmp "$1" 4.1.1 2>/dev/null || true)"
+    if [[ "$cmp" =~ ^-[0-9]+$ ]]; then
+        _backup_old_data || true
+    else
+        _backup_old_data warn || true
+    fi
+    _tun_setup_info
+}
+
+post_upgrade() {
+    # $1 = new version, $2 = old version.
+    local cmp
+    cmp="$(vercmp "$2" 4.1.1 2>/dev/null || true)"
+    if [[ ! "$cmp" =~ ^-?[0-9]+$ ]]; then
+        echo "Warning: could not compare old version '$2' with 4.1.1;" >&2
+        echo "if your Hiddify data predates 4.1.1, move ~/.local/share/app.hiddify.com aside yourself." >&2
+    elif [[ "$cmp" -lt 0 ]]; then
+        echo ":: Upgraded hiddify-desktop-bin from $2 to $1."
+        if _backup_old_data; then
+            echo ":: Old data (if any) was handled as described above."
+        else
+            echo ":: Old data was NOT backed up automatically; see the warning above." >&2
+        fi
+    fi
+    _tun_setup_info
+}

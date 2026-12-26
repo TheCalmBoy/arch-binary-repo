@@ -1,7 +1,13 @@
 # arch-binary-repo
 
 Signed x86_64 pacman repository, built and published by GitHub Actions.
-Packages are release assets; Pages only serves a status page.
+Packages are release assets. The status dashboard is at
+<https://thecalmboy.github.io/arch-binary-repo/> (machine-readable:
+[status.json](https://thecalmboy.github.io/arch-binary-repo/status.json);
+Pages also serves the public signing key, `repo-key.asc`). The dashboard
+shows when it was generated and each package's update state — including
+"stale risk" for packages that are explicitly not auto-updated, which is
+never shown as "up to date".
 
 The pipeline is autonomous and deterministic first: verified evidence,
 mechanical version/checksum updates, a known-failure repair catalogue, and
@@ -48,9 +54,86 @@ Server = https://github.com/TheCalmBoy/arch-binary-repo/releases/download/reposi
 sudo pacman -Syu <package>
 ```
 
+Verify the repository is configured and see what it offers:
+
+```bash
+pacman -Sl myrepo          # list every package in this repository
+pacman -Si myrepo/<package>  # details for one package
+```
+
+## Packages
+
+21 packages at the time of writing; the
+[dashboard](https://thecalmboy.github.io/arch-binary-repo/) and
+`pacman -Sl myrepo` are the live list, this table can lag a publish.
+
+| Package | Version | What it is |
+|---|---|---|
+| aether-bin | 2.5.0-1 | Upstream Aether binary repackaged |
+| euphonica | 0.99.8-3 | MPD client (Rust, GTK, Libadwaita) |
+| ferricone-bin | 1.4.0-1 | Media player on libVLC 4 |
+| flectar-mail-bin | 0.1.0.beta.1-1 | Native Slint mail client |
+| graftcp | 0.12.0-1 | Redirects TCP/UDP/DNS to SOCKS5 or HTTP proxies |
+| hiddify-desktop-bin | 5.9.15-2 | Multi-platform auto-proxy client (Sing-box, X-ray, …) |
+| muselink-bin | 0.7.3-1 | Connect Muse to your PC |
+| nimbra-bin | 0.1.60-1 | Email client |
+| nyams-bin | 0.3.10-1 | Media stack manager with Podman support |
+| omniroute-rust | 1.2.3-30 | OpenAI-compatible multi-provider AI gateway |
+| omniroute-rust-gui | 1.2.3-30 | OmniRoute desktop shell |
+| pacz-bin | 0.3.1-1 | pacman wrapper with parallel downloads |
+| pulse-download-manager-bin | 1.0.68-2 | Download manager — **stale risk**: upstream ships no checksum asset, so it is not auto-updated (upstream was at 1.0.80 on 2026-12-26) |
+| python-camoufox | 0.5.11-2 | **Broken upstream shim**: 0.5.11 only imports the unpackaged `camoucore.camoufox` (needs `camoucat`); do not install until a python-camoucat package exists or this is dropped |
+| python-fastuuid | 0.14.0-3 | Python bindings to Rust's UUID library |
+| python-playwright-captcha | 0.1.6-1 | Captcha solving for Playwright-based frameworks |
+| python-uuid7 | 0.1.0-1 | UUID version 7 |
+| rasdaemon | 1.0.1-1 | RAS logging tool |
+| squirreldisk-bin | 2.7.0-1 | Upstream SquirrelDisk binary repackaged — stale risk: no upstream checksum asset, not auto-updated |
+| ungoogled-chromium-bin | 159.0.8154.58-1 | Ungoogled Chromium — stale risk: upstream tag format not yet supported by the updater, not auto-updated |
+| ungoogled-chromium-portable-bin | 159.0.8154.58-2 | Ungoogled Chromium portable — **stale risk**: not auto-updated (upstream was at 159.0.8154.112 on 2026-12-26) |
+
+"Stale risk" packages carry an explicit `updater_opt_out` with the reason
+in their `package.toml`; the dashboard and `scripts/doctor.py` surface
+them instead of silently skipping them.
+
+## Removal / rollback
+
+Remove the `[myrepo]` stanza from `/etc/pacman.conf`, then reinstall any
+packages it shadowed from the official repositories and refresh:
+
+```bash
+sudo pacman -Syu <shadowed-package>   # e.g. rasdaemon, python-* packages
+sudo pacman -Sy
+```
+
+Optionally drop the signing key:
+`sudo pacman-key --delete 394F275E3772D67125009847A8CB77F6A2823A5A`.
+Packages installed only from this repository keep working until removed
+with `pacman -Rns <package>`; they simply stop receiving updates. To roll
+back one package, install a retained older release asset directly with
+`sudo pacman -U <url-or-file>` (the repository keeps the current version
+plus one previous for most packages).
+
+## Troubleshooting
+
+- **"unknown trust" / signature errors** — the key is not locally signed.
+  Redo the `pacman-key --add` + `--lsign-key` steps above and check the
+  fingerprint matches exactly; do not lower `SigLevel` to work around it.
+- **Database 404 or partial sync (`failed retrieving file 'myrepo.db'`)** —
+  the `Server` URL must be exactly the release download URL above with no
+  trailing path added; pacman appends `myrepo.db` itself. Re-run
+  `sudo pacman -Syy` after fixing it.
+- **Package installs from Arch instead of here (or never updates)** —
+  repository placement: pacman takes the first repository containing the
+  name. Move `[myrepo]` above `[core]`/`[extra]` to shadow official
+  packages, below them to prefer official ones. Check the winner with
+  `pacman -Si <package>` (the `Repository` field).
+
 ## Request a package
 
-Open **Issues → Add a package** and give just the package name. The
+Only repository collaborators with write access can start this
+automation — the workflow checks the issue author's permission first,
+and a request from anyone else gets no automation and no reply. If that
+is you: open **Issues → Add a package** and give just the package name. The
 pipeline resolves the source itself (AUR recipe or GitHub release; a
 `-bin` suffix is added only for upstream-binary repacks) and comments on
 the issue at every step: started with the resolved source, candidate pull
@@ -78,7 +161,9 @@ package, `myrepo.db` and `status.json`.
   same version is re-cut with different bytes.
 - Repacks upstream `.deb`, `.rpm`, AppImage, `.tar.*`, or an upstream `.pkg.tar.zst`.
 - Derives dependencies from ELF evidence; an unmappable soname is reported, never guessed.
-- Records why each recipe looks the way it does in `packages/<pkg>/RATIONALE.md`.
+- Records why a recipe looks the way it does in `packages/<pkg>/RATIONALE.md`
+  where one exists — currently 6 of 21 packages have one; the rest have
+  none yet (`scripts/doctor.py` lists them as warnings).
 - Repairs known build failures itself (`!lto`, missing `python-setuptools`).
   A build that only succeeds after a repair — or with `check()` disabled —
   is verified but not published under the unrepaired recipe's hash; the
@@ -100,8 +185,9 @@ the filename.
 ## Layout
 
 ```
-packages/<pkg>/                  PKGBUILD, .SRCINFO, package.toml, RATIONALE.md
+packages/<pkg>/                  PKGBUILD, .SRCINFO, package.toml (RATIONALE.md for 6 of 21)
 scripts/                         intake, generator, validators, repairs, analyzers
+scripts/doctor.py                one-command local catalog validation (--json for machines)
 workers/ai-router/               Cloudflare Worker: LLM fallback repair/review
 workers/maintenance-heartbeat/   cron dispatcher
 keys/                            public signing key + fingerprint

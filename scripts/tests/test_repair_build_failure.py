@@ -210,6 +210,33 @@ class RepairTests(unittest.TestCase):
             self.assertIn("options=('!lto')", pkgbuild)
             self.assertIn("python-setuptools", pkgbuild)
 
+    def test_versioned_makedepend_adoption_satisfies_verification(self):
+        # PKGBUILD already carries python-setuptools>=68 (adopted), only
+        # .SRCINFO lacks the entry: the repair must verify against the
+        # bare name like repairs.py, not exact-string, or it falls
+        # through to the LLM despite the recipe being correct.
+        log = "ERROR Backend 'setuptools.build_meta' is not available.\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = self.write_package(
+                temporary,
+                pkgbuild=("pkgname=python-tool\npkgver=1.0\npkgrel=1\n"
+                          "arch=('any')\n"
+                          "makedepends=('python-build' 'python-setuptools>=68')\n"),
+                srcinfo=("pkgbase = python-tool\n\tpkgver = 1.0\n"
+                         "\tarch = any\n\tmakedepends = python-build\n\n"),
+            )
+            original = repair_module.ROOT
+            repair_module.ROOT = Path(temporary)
+            try:
+                result = repair_module.repair("graftcp", log)
+            finally:
+                repair_module.ROOT = original
+            self.assertTrue(result["repaired"], result)
+            self.assertIn("python-setuptools>=68",
+                          (folder / "PKGBUILD").read_text(encoding="utf-8"))
+            self.assertIn("makedepends = python-setuptools",
+                          (folder / ".SRCINFO").read_text(encoding="utf-8"))
+
     def test_missing_recipe_is_reported(self):
         with tempfile.TemporaryDirectory() as temporary:
             original = repair_module.ROOT
@@ -221,6 +248,53 @@ class RepairTests(unittest.TestCase):
             self.assertFalse(result["repaired"])
             self.assertIn("missing recipe files", result["reason"])
 
+
+
+class HardeningTests(unittest.TestCase):
+    def test_signature_in_passing_output_does_not_repair(self):
+        for log in ("test_setuptools PASSED No module named 'setuptools'\n",
+                    'echo "No module named \'setuptools\'"\n',
+                    "docs mention the disallowed LTO section here\n"):
+            self.assertEqual(repair_module.matched_repairs(log), [], log)
+
+    def test_multiline_options_repair_end_to_end_with_side_effects(self):
+        pkgbuild = PKGBUILD.replace("makedepends=('go')",
+                                    "makedepends=('go')\noptions=(\n  '!strip'\n)")
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "packages" / "graftcp"
+            folder.mkdir(parents=True)
+            (folder / "PKGBUILD").write_text(pkgbuild, encoding="utf-8")
+            (folder / ".SRCINFO").write_text(SRCINFO, encoding="utf-8")
+            original = repair_module.ROOT
+            repair_module.ROOT = Path(temporary)
+            try:
+                result = repair_module.repair("graftcp", GO_LTO_FAILURE)
+            finally:
+                repair_module.ROOT = original
+            self.assertTrue(result["repaired"], result)
+            text = (folder / "PKGBUILD").read_text(encoding="utf-8")
+            self.assertIn("!lto", text)
+            self.assertIn("!strip", text)
+            self.assertTrue((folder / "RATIONALE.md").is_file())
+            self.assertIn("!lto", (folder / "repairs.toml").read_text(encoding="utf-8"))
+
+    def test_pytest_ignore_repair_end_to_end(self):
+        pkgbuild = PKGBUILD + "\ncheck() {\n  # pytest is great\n  pytest tests/\n}\n"
+        log = "ModuleNotFoundError: No module named 'uuid_extensions'\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "packages" / "graftcp"
+            folder.mkdir(parents=True)
+            (folder / "PKGBUILD").write_text(pkgbuild, encoding="utf-8")
+            (folder / ".SRCINFO").write_text(SRCINFO, encoding="utf-8")
+            original = repair_module.ROOT
+            repair_module.ROOT = Path(temporary)
+            try:
+                result = repair_module.repair("graftcp", log)
+            finally:
+                repair_module.ROOT = original
+            self.assertTrue(result["repaired"], result)
+            self.assertIn("pytest tests/ --ignore=tests/test_benchmarks.py",
+                          (folder / "PKGBUILD").read_text(encoding="utf-8"))
 
 if __name__ == "__main__":
     unittest.main()

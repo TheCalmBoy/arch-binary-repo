@@ -1,6 +1,23 @@
 version: 2
 updates:
+  # github-actions is the only ecosystem in this repo (no package.json,
+  # Cargo.toml, pip requirements or Dockerfile); actions are SHA-pinned
+  # with version comments, which Dependabot updates correctly.  All
+  # action bumps land in one grouped PR with a bounded open-PR count so
+  # they cannot pile up one-per-action in a no-human-review repo.
+  # NOTE: grouping alone does not merge anything; an auto-merge-on-green
+  # workflow for the grouped PR is still required (workflow-owned).
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "chore(deps)"
+    labels:
+      - dependencies
+      - github-actions

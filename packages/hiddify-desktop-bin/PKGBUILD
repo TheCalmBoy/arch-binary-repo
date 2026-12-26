@@ -3,12 +3,13 @@
 _pkgname=hiddify-desktop
 pkgname=${_pkgname}-bin
 pkgver=5.9.15
-pkgrel=1
+pkgrel=2
 pkgdesc="Multi-platform auto-proxy client supporting Sing-box, X-ray, TUIC, Hysteria, Reality, Trojan, SSH, and more. Open-source, secure, and ad-free."
 arch=('x86_64')
 url='https://github.com/hiddify/hiddify-app'
 license=('GPL-3.0-only')
 options=('!debug')
+makedepends=('patchelf')
 install="${pkgname}.install"
 
 depends=(
@@ -67,7 +68,7 @@ source=(
     "${pkgname}.install"
 )
 sha256sums=('f90762994b274e0b51c871739f4b6bc8ea7cda3139f897efc49e101fc5c00d77'
-            'e7b5e75683e0a50b98471c8acb6ed5fc641428475aba9e3c2a80ec54f11b196d')
+            'fab9f043329f84de8a66520696996326b7da05ce495ef5e8752e0a52a159b605')
 
 # Install prefix.
 #
@@ -143,11 +144,17 @@ package() {
     # We only touch files that actually carry the offending string, so the
     # operation is a no-op on anything already clean. The binaries HiddifyCli
     # and hiddify, plus every plugin .so, go through the same loop.
+    # patchelf is a hard requirement: without it the insecure CI
+    # RUNPATHs below would ship silently, so fail the build instead.
+    if ! command -v patchelf >/dev/null 2>&1; then
+        echo "error: patchelf is required to strip insecure RUNPATHs" >&2
+        return 1
+    fi
     local f
     while IFS= read -r f; do
         if patchelf --print-rpath "$f" 2>/dev/null | grep -q '/home/runner/'; then
             echo "==> Clearing insecure RUNPATH in: ${f##*/}"
-            patchelf --remove-rpath "$f"
+            patchelf --remove-rpath "$f" || return 1
         fi
     done < <(find "${pkgdir}${_install_path}" -type f)
 

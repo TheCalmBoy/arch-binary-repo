@@ -17,7 +17,10 @@ permissions:
 
 concurrency:
   group: arch-binary-daily-maintenance
-  cancel-in-progress: false
+  # Queue instead of the default single pending slot: a manual
+  # dispatch carrying issue_numbers must not be silently cancelled
+  # by the next heartbeat arrival while it waits.
+  queue: max
 
 jobs:
   # Explicit secrets only: neither reusable workflow gets the signing key or
@@ -34,6 +37,8 @@ jobs:
 
   check-upstream-releases:
     needs: update-aur
+    # always(): an AUR failure/block must not skip upstream updates.
+    if: always()
     uses: ./.github/workflows/check-upstream-releases.yml
     secrets:
       AI_ROUTER_AUTH: ${{ secrets.AI_ROUTER_AUTH }}
@@ -46,7 +51,15 @@ jobs:
     # Backstop for the fast path: a cancelled run cannot comment and a
     # lost dispatch cannot close its issue, so sweep open requests daily
     # and close the ones verified in the live published status.
+    # Needs both update jobs: without it the sweep races them, checks
+    # live status before today's updates publish, and closes issues a
+    # day late (a manual issue_numbers dispatch verified nothing new).
+    # always() keeps the sweep running after an update failure, when
+    # closing already-published requests matters most.
+    needs: [update-aur, check-upstream-releases]
+    if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       issues: write

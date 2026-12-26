@@ -1,5 +1,11 @@
 pkgbase = "ungoogled-chromium-bin"
 source = "custom"
 acquisition = "upstream-binary"
+github_repo = "ungoogled-software/ungoogled-chromium-archlinux"
+updater_opt_out = true
+updater_opt_out_reason = "Upstream tag format is '<pkgver>-<upstream-pkgrel>' with no v prefix (e.g. 159.0.8154.58-1, verified 2026-12-26; that is also the latest release), which check-upstream-releases.py cannot parse: it only supports v-strip and v-dash-to-dot, and it would reset pkgrel to 1 instead of tracking the upstream pkgrel embedded in the tag and asset name. A checksum asset (sum.txt) does exist. Re-enable once the checker supports this tag format."
+updater_release_asset = "ungoogled-chromium-{pkgver}-1-x86_64.pkg.tar.zst"
+updater_checksum_asset = "sum.txt"
+updater_srcinfo_source = "https://github.com/ungoogled-software/ungoogled-chromium-archlinux/releases/download/{tag}/ungoogled-chromium-{pkgver}-1-x86_64.pkg.tar.zst"
 build_method = "upstream_binary"
 source_origin = "github_release"

@@ -69,8 +69,10 @@ def safe_timestamp(value):
 
 def summarize_failure(payload, http_status):
     try:
+        if isinstance(http_status, bool):
+            raise ValueError("boolean status")
         status = str(int(http_status))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         status = "unknown"
 
     if payload is None:
@@ -81,9 +83,11 @@ def summarize_failure(payload, http_status):
     error = payload.get("error")
     error = error if isinstance(error, str) and error in ROUTER_ERRORS else "unknown"
     retryable = payload.get("retryable") is True
+    raw_accounts = payload.get("accounts")
+    account_items = raw_accounts[:1000] if isinstance(raw_accounts, list) else []
     accounts = []
-    if isinstance(payload.get("accounts"), list):
-        for item in payload["accounts"]:
+    if True:
+        for item in account_items:
             if not isinstance(item, dict):
                 continue
             alias = item.get("account")
@@ -97,7 +101,7 @@ def summarize_failure(payload, http_status):
 
     extras = []
     counts, parked = {}, set()
-    for item in payload.get("accounts") or []:
+    for item in account_items:
         if not isinstance(item, dict):
             continue
         category = item.get("error")
@@ -129,10 +133,15 @@ if __name__ == "__main__":
         response = None
     summary = summarize_failure(response, sys.argv[2])
     print(summary)
-    diagnostics_path = os.environ.get("ROUTER_DIAGNOSTICS_PATH")
-    if diagnostics_path:
-        Path(diagnostics_path).write_text(summary + "\n", encoding="utf-8")
-    step_summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-    if step_summary_path:
-        with open(step_summary_path, "a", encoding="utf-8") as step_summary:
-            step_summary.write("## AI router failure\n\n" + summary + "\n")
+    # Diagnostics must never mask the failure they describe.
+    for path, mode, text in (
+            (os.environ.get("ROUTER_DIAGNOSTICS_PATH"), "w", summary + "\n"),
+            (os.environ.get("GITHUB_STEP_SUMMARY"), "a",
+             "## AI router failure\n\n" + summary + "\n")):
+        if not path:
+            continue
+        try:
+            with open(path, mode, encoding="utf-8") as stream:
+                stream.write(text)
+        except OSError as error:
+            print(f"could not write router diagnostics: {error}", file=sys.stderr)

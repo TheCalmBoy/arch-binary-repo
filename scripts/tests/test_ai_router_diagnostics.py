@@ -138,5 +138,16 @@ class GuidanceTests(unittest.TestCase):
         self.assertNotIn("nonsense", summary)
 
 
+
+class MalformedAccountsTests(unittest.TestCase):
+    def test_malformed_accounts_never_crash(self):
+        for accounts in (5, "x", {"a": 1}, None, [{"error": []}], [None, 7]):
+            summary = summarize_failure(
+                {"error": "all_accounts_unavailable", "accounts": accounts}, 503)
+            self.assertIn("accounts=none", summary)
+
+    def test_non_finite_status_never_crashes(self):
+        self.assertIn("unknown", summarize_failure({"accounts": []}, float("inf")))
+
 if __name__ == "__main__":
     unittest.main()

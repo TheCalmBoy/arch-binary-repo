@@ -20,6 +20,7 @@ permissions:
 jobs:
   update:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: write
       pull-requests: write
@@ -42,12 +43,58 @@ jobs:
           GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           python3 scripts/catalog.py
+          set +e
           python3 scripts/sync-aur.py --all > "$CHANGED_PACKAGES"
+          sync_rc=$?
+          set -e
+          if [ "$sync_rc" -ne 0 ]; then
+            echo "::error::AUR sync failed for at least one package (exit $sync_rc); changed packages still proceed, failed ones keep their local recipe and retry next run."
+          fi
           mkdir -p "$REPORT_DIR"
+          # One package's review block/error isolates that package
+          # only: its synced recipe is reverted to HEAD and excluded
+          # from the PR, every other package proceeds. Exit 3 is a
+          # high-findings block; any other non-zero (1 = naming/crash)
+          # is an error, labelled as such, not a block. Neither stalls
+          # the whole AUR refresh (or, via daily always(), upstream).
+          KEPT_PACKAGES="$RUNNER_TEMP/kept-aur-packages.txt"
+          EXCLUDED_PACKAGES="$RUNNER_TEMP/excluded-aur-packages.txt"
+          : > "$KEPT_PACKAGES"
+          : > "$EXCLUDED_PACKAGES"
           while IFS= read -r pkgbase; do
             test -n "$pkgbase" || continue
+            case "$pkgbase" in
+              ''|.|..|*/*|*[!A-Za-z0-9@._+-]*)
+                echo "::error::AUR sync reported an unsafe pkgbase '$pkgbase'; excluding it."
+                printf '%s\t%s\n' "$pkgbase" "unsafe pkgbase from sync" >> "$EXCLUDED_PACKAGES"
+                continue
+                ;;
+            esac
+            set +e
             python3 scripts/request-ai-package-review.py "$pkgbase" "$REPORT_DIR/$pkgbase.md"
+            review_rc=$?
+            set -e
+            if [ "$review_rc" -eq 0 ]; then
+              printf '%s\n' "$pkgbase" >> "$KEPT_PACKAGES"
+            elif [ "$review_rc" -eq 2 ]; then
+              echo "::warning::AI review deferred for $pkgbase; deterministic recipe used unchanged."
+              printf '%s\n' "$pkgbase" >> "$KEPT_PACKAGES"
+            else
+              if [ "$review_rc" -eq 3 ]; then
+                kind="blocked by AI review (high findings)"
+              else
+                kind="AI review error (exit $review_rc, not a block)"
+              fi
+              echo "::error::$pkgbase $kind; excluding only this package from the PR, others proceed. See $REPORT_DIR/$pkgbase.md"
+              printf '%s\t%s\n' "$pkgbase" "$kind" >> "$EXCLUDED_PACKAGES"
+              # Revert exactly this package to HEAD, dropping files
+              # the sync added and restoring files it deleted.
+              rm -rf -- "packages/$pkgbase"
+              git checkout HEAD -- "packages/$pkgbase" 2>/dev/null || true
+            fi
           done < "$CHANGED_PACKAGES"
+          cp "$KEPT_PACKAGES" "$CHANGED_PACKAGES"
+          export EXCLUDED_PACKAGES
           python3 - <<'PY'
           import importlib.util, os, pathlib, sys
           spec = importlib.util.spec_from_file_location("package_intake", "scripts/package-intake.py")
@@ -60,8 +107,19 @@ jobs:
               report = report_dir / f"{pkgbase}.md"
               if report.is_file():
                   body += ["", "---", "", f"# {pkgbase}", "", intake.sanitize_for_github(report.read_text())]
-          if not changed:
+          excluded_path = pathlib.Path(os.environ.get('EXCLUDED_PACKAGES', ''))
+          excluded = excluded_path.read_text().splitlines() if excluded_path.is_file() else []
+          for entry in excluded:
+              pkgbase, _, kind = entry.partition("\t")
+              body += ["", "---", "", f"# {pkgbase} (excluded from this PR)", "",
+                       f"This package was {kind or 'excluded'} and its synced recipe was reverted, so it does not hold up the other packages in this PR. It retries on the next run; no human review is involved."]
+              report = report_dir / f"{pkgbase}.md"
+              if report.is_file():
+                  body += ["", intake.sanitize_for_github(report.read_text())]
+          if not changed and not excluded:
               body += ["", "No tracked AUR recipe changes were found in this run."]
+          elif not changed:
+              body += ["", "No package in this run proceeds; every changed package was excluded above."]
           pathlib.Path(os.environ['BODY_PATH']).write_text("\n".join(body) + "\n")
           PY
       - name: Open or update recipe update PR (auto-merges when its build passes)
@@ -73,6 +131,7 @@ jobs:
           title: 'Update tracked AUR recipes'
           commit-message: 'chore: update tracked AUR recipes'
           body-path: ${{ runner.temp }}/aur-pr-body.md
+          add-paths: packages/**
 
   dispatch-build:
     # Separate job: the sync job runs AUR-parsing and AI-review code, so it
@@ -84,6 +143,7 @@ jobs:
       (needs.update.outputs.pr_operation == 'created' ||
        needs.update.outputs.pr_operation == 'updated')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       actions: write
       pull-requests: write

@@ -31,14 +31,14 @@ class ChooseTests(unittest.TestCase):
 
     def test_a_repack_beats_a_source_build_and_an_appimage(self):
         kind, pick, _ = resolver.choose(
-            [aur("x", "source_build"), aur("x-desktop-bin", "upstream_binary")],
-            github("X.AppImage", 5))
+            [aur("x", "source_build"), aur("x-bin", "upstream_binary")],
+            github("X.AppImage", 5), name="x")
         self.assertEqual(kind, "aur")
-        self.assertEqual(pick["pkgbase"], "x-desktop-bin")
+        self.assertEqual(pick["pkgbase"], "x-bin")
 
     def test_a_repack_beats_a_deb(self):
-        kind, pick, _ = resolver.choose([aur("x-desktop-bin", "upstream_binary")],
-                                        github("X.deb", 3))
+        kind, pick, _ = resolver.choose([aur("x-bin", "upstream_binary")],
+                                        github("X.deb", 3), name="x")
         self.assertEqual(kind, "aur")
 
     def test_a_deb_is_used_when_only_a_source_build_exists(self):
@@ -88,6 +88,94 @@ class ResolveTests(unittest.TestCase):
             resolver.aur_candidates, resolver.github_candidate = original_aur, original_github
         self.assertEqual(seen, {"aur": "squirreldisk", "github": "squirreldisk"})
         self.assertEqual(result["source_type"], "github")
+
+
+class ExactNameTests(unittest.TestCase):
+    def test_exact_aur_source_beats_substring_bin(self):
+        kind, pick, _ = resolver.choose(
+            [aur("git", "source_build"), aur("git-lfs-bin", "upstream_binary")],
+            None, name="git")
+        self.assertEqual(kind, "aur")
+        self.assertEqual(pick["pkgbase"], "git")
+
+    def test_substring_bin_alone_is_never_the_pick(self):
+        kind, pick, reason = resolver.choose(
+            [aur("foo-tools-bin", "upstream_binary")], None, name="foo")
+        self.assertIsNone(kind)
+        self.assertIsNone(pick)
+        self.assertIn("substring", reason)
+
+    def test_exact_unknown_aur_is_reported_not_erased(self):
+        kind, pick, reason = resolver.choose(
+            [aur("foo", "unknown")], None, name="foo")
+        self.assertIsNone(kind)
+        self.assertIn("could not be verified", reason)
+
+    def test_exact_github_repo_failure_does_not_fall_back_to_lookalike(self):
+        import json as json_module
+        calls = []
+
+        def fake_get(url, accept="application/vnd.github+json", token=None):
+            calls.append(url)
+            if "search/repositories" in url:
+                return json_module.dumps({"items": [
+                    {"full_name": "real/foo", "stargazers_count": 9999},
+                    {"full_name": "evil/foo-fork", "stargazers_count": 1},
+                ]}).encode()
+            if "/repos/real/foo/" in url:
+                raise resolver.urllib.error.URLError("404")
+            return json_module.dumps({
+                "tag_name": "v1",
+                "assets": [{"name": "foo-linux-x86_64.tar.gz", "size": 100,
+                            "browser_download_url": "https://example.test/foo.tar.gz"}],
+            }).encode()
+
+        original = resolver._get
+        resolver._get = fake_get
+        try:
+            result = resolver.github_candidate("foo")
+        finally:
+            resolver._get = original
+        self.assertIsNone(result)
+        self.assertFalse(any("evil" in url for url in calls), calls)
+
+    def test_non_exact_github_pick_is_flagged(self):
+        import json as json_module
+
+        def fake_get(url, accept="application/vnd.github+json", token=None):
+            if "search/repositories" in url:
+                return json_module.dumps({"items": [
+                    {"full_name": "someone/foo-fork", "stargazers_count": 1},
+                ]}).encode()
+            return json_module.dumps({
+                "tag_name": "v1",
+                "assets": [{"name": "foo-linux-x86_64.tar.gz", "size": 100,
+                            "browser_download_url": "https://example.test/foo.tar.gz"}],
+            }).encode()
+
+        original = resolver._get
+        resolver._get = fake_get
+        try:
+            result = resolver.github_candidate("foo")
+        finally:
+            resolver._get = original
+        assert result is not None
+        self.assertFalse(result["exact"])
+
+    def test_malformed_payloads_degrade_instead_of_crashing(self):
+        import json as json_module
+        original = resolver._get
+        try:
+            for payload in (b"[1]", b'{"results": [1, "x"]}', b'{"items": ["x"]}'):
+                resolver._get = lambda url, accept="", token=None, p=payload: p
+                self.assertEqual(resolver.aur_candidates("foo"), [])
+                self.assertIsNone(resolver.github_candidate("foo"))
+        finally:
+            resolver._get = original
+
+    def test_empty_name_fails_closed(self):
+        with self.assertRaises(ValueError):
+            resolver.resolve("!!!")
 
 
 if __name__ == "__main__":

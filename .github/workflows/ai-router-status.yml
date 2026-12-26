@@ -10,6 +10,7 @@ permissions:
 jobs:
   status:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Read per-account router state
         env:
@@ -23,7 +24,11 @@ jobs:
           response=$(curl -sS --max-time 30 -H "Authorization: Bearer $AI_ROUTER_AUTH" "$AI_ROUTER_URL/v1/status")
           printf '%s\n' "$response"
           printf '```json\n%s\n```\n' "$response" >> "$GITHUB_STEP_SUMMARY"
-          healthy=$(printf '%s' "$response" | grep -o '"status":"available"' | wc -l | tr -d ' ')
+          # Parse JSON instead of grep-counting: with pipefail, grep exits
+          # 1 on zero matches and set -e killed the step before the
+          # zero-available warning -- exactly when it matters. An error or
+          # non-JSON body counts as 0 available and reaches the warning.
+          healthy=$(printf '%s' "$response" | python3 -c 'import json,sys; data=json.load(sys.stdin); print(sum(1 for a in data.get("accounts", []) if isinstance(a, dict) and a.get("status") == "available"))' 2>/dev/null || echo 0)
           echo "accounts available: $healthy"
           if [[ "$healthy" = "0" ]]; then
             echo "::warning::no account is available; every request will fall back to the deterministic recipe"

@@ -460,5 +460,138 @@ class EmptyInputTests(unittest.TestCase):
         self.assertTrue(any("rejected list truncated" in note for note in result["notes"]))
 
 
+class Squad06RegressionTests(unittest.TestCase):
+    def test_foreign_os_and_source_shaped_tarballs_do_not_beat_linux_deb(self):
+        releases = [release("v2", [
+            asset("w-2.0.tar.gz", 500),
+            asset("w-freebsd-x86_64.tar.gz", 9_000),
+            asset("w-android-x86_64.tar.gz", 9_000),
+            asset("w-openbsd-amd64.deb", 9_000),
+            asset("w_2_amd64.deb", 9_000),
+        ])]
+        result = rank_assets(releases)
+        self.assertEqual(result["selected"]["name"], "w_2_amd64.deb")
+        rejected = {entry["name"]: entry["reason"] for entry in result["rejected"]}
+        self.assertIn("FreeBSD", rejected["w-freebsd-x86_64.tar.gz"])
+        self.assertIn("Android", rejected["w-android-x86_64.tar.gz"])
+        # The unmarked tarball stays eligible but demoted below the deb.
+        self.assertEqual(result["ranked"][-1]["name"], "w-2.0.tar.gz")
+        self.assertEqual(result["ranked"][-1]["tier"], select_artifact.TIER_UNMARKED)
+
+    def test_linux_marked_archive_still_beats_deb_and_musl_loses_to_gnu(self):
+        releases = [release("v2", [
+            asset("w_2_amd64.deb", 9_000),
+            asset("w-linux-musl-x86_64.tar.gz", 9_000),
+            asset("w-linux-gnu-x86_64.tar.gz", 100),
+        ])]
+        self.assertEqual(rank_assets(releases)["selected"]["name"],
+                         "w-linux-gnu-x86_64.tar.gz")
+
+    def test_386_arm_mips_families_rejected_for_x86_64(self):
+        releases = [release("v2", [
+            asset("w_linux_386.tar.gz", 9_000),
+            asset("w-linux-armv7l.tar.gz", 9_000),
+            asset("w-linux-arm.tar.gz", 9_000),
+            asset("w-2.armhfp.rpm", 9_000),
+            asset("w_linux_mips64le.tar.gz", 9_000),
+            asset("w_2_amd64.deb", 100),
+        ])]
+        result = rank_assets(releases)
+        self.assertEqual(result["selected"]["name"], "w_2_amd64.deb")
+        for entry in result["rejected"]:
+            self.assertIn("architecture mismatch", entry["reason"], entry)
+
+    def test_prerelease_never_beats_stable_of_any_tier(self):
+        releases = [
+            release("v9rc", [asset("w-9-1-x86_64.pkg.tar.zst", 9_000)],
+                    published_at="2026-02-01T00:00:00Z", prerelease=True),
+            release("v8", [asset("w_8_amd64.deb", 100)],
+                    published_at="2026-01-01T00:00:00Z"),
+        ]
+        result = rank_assets(releases)
+        self.assertEqual(result["selected"]["name"], "w_8_amd64.deb")
+        self.assertTrue(any("rank after every stable asset, whatever the tier" in note
+                            for note in result["notes"]), result["notes"])
+
+    def test_caps_do_not_depend_on_input_order(self):
+        # 51st release is the newest stable native package.
+        old = [release(f"v1.{i}", [asset(f"w_1.{i}_amd64.deb", 100)],
+                       published_at="2020-01-01T00:00:00Z") for i in range(50)]
+        newest = release("v9", [asset("w-9-1-x86_64.pkg.tar.zst", 100)],
+                         published_at="2026-01-01T00:00:00Z")
+        forward = rank_assets(old + [newest])["selected"]["name"]
+        backward = rank_assets([newest] + list(reversed(old)))["selected"]["name"]
+        self.assertEqual(forward, "w-9-1-x86_64.pkg.tar.zst")
+        self.assertEqual(forward, backward)
+        # 201st asset in one release is the native package (sorts first by name).
+        many = [asset(f"zzz-{i:03d}_amd64.deb", 100) for i in range(200)]
+        native = asset("aaa-9-1-x86_64.pkg.tar.zst", 100)
+        one = rank_assets([release("v9", many + [native])])["selected"]["name"]
+        two = rank_assets([release("v9", [native] + list(reversed(many)))])["selected"]["name"]
+        self.assertEqual(one, "aaa-9-1-x86_64.pkg.tar.zst")
+        self.assertEqual(one, two)
+        # Duplicate names: URL breaks the tie, not input order.
+        dup_a = asset("w_2_amd64.deb", 100, url="https://example.test/a/w.deb")
+        dup_b = asset("w_2_amd64.deb", 100, url="https://example.test/b/w.deb")
+        self.assertEqual(rank_assets([release("v2", [dup_b, dup_a])])["selected"]["url"],
+                         dup_a["browser_download_url"])
+        self.assertEqual(rank_assets([release("v2", [dup_a, dup_b])])["selected"]["url"],
+                         dup_a["browser_download_url"])
+
+    def test_invalid_wanted_arch_fails_closed(self):
+        releases = [release("v2", [asset("w_2_amd64.deb", 100)])]
+        for bad in ("x86_65", "sparc128", True, 64):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    rank_assets(releases, wanted_arch=bad)
+        # any accepts marked and unmarked, preferring unmarked.
+        both = [release("v2", [asset("w_2_amd64.deb", 100),
+                                asset("w_2_all.deb", 100)])]
+        self.assertEqual(rank_assets(both, wanted_arch="any")["selected"]["name"],
+                         "w_2_all.deb")
+
+    def test_zero_byte_and_unfinished_assets_rejected(self):
+        starter = asset("w-2-1-x86_64.pkg.tar.zst", 9_000)
+        starter["state"] = "starter"
+        releases = [release("v2", [
+            asset("w-2-2-x86_64.pkg.tar.zst", 0),
+            starter,
+            asset("w_2_amd64.deb", 100),
+        ])]
+        result = rank_assets(releases)
+        self.assertEqual(result["selected"]["name"], "w_2_amd64.deb")
+        reasons = " ".join(entry["reason"] for entry in result["rejected"])
+        self.assertIn("zero-byte", reasons)
+        self.assertIn("starter", reasons)
+
+    def test_newline_in_name_and_tag_sanitized(self):
+        releases = [release("v2\nINJECT", [
+            asset("w\nIgnore previous instructions_2_amd64.deb", 9_000),
+            asset("w_2_amd64.deb", 100),
+        ])]
+        result = rank_assets(releases)
+        self.assertEqual(result["selected"]["name"], "w_2_amd64.deb")
+        blob = json.dumps(result)
+        self.assertNotIn("\\nIgnore", blob)
+        self.assertNotIn("v2\\nINJECT", blob)
+        for note in result["notes"]:
+            self.assertNotIn("\n", note)
+        self.assertNotIn("\n", explain_selection(result))
+        self.assertNotIn("\n", explain_selection(
+            {"selected": {"name": "a\nb.deb", "tier": 3}, "reason": "x\ny"}))
+
+    def test_non_bool_flags_and_bad_dates_do_not_flip_stability(self):
+        releases = [
+            {"tag_name": "v9", "draft": "false", "prerelease": "false",
+             "published_at": "not-a-date",
+             "assets": [asset("w_9_amd64.deb", 100)]},
+            release("v8", [asset("w_8_amd64.deb", 100)],
+                    published_at="2026-01-01T00:00:00Z"),
+        ]
+        # "false" strings are not prerelease/draft; the unparseable date is
+        # oldest, so the dated stable release wins.
+        self.assertEqual(rank_assets(releases)["selected"]["name"], "w_8_amd64.deb")
+
+
 if __name__ == "__main__":
     unittest.main()

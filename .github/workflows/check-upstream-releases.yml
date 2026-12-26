@@ -22,6 +22,7 @@ jobs:
   update:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
     outputs:
@@ -33,7 +34,15 @@ jobs:
           persist-credentials: false
       - id: check
         run: |
+          set +e
           python3 scripts/check-upstream-releases.py
+          rc=$?
+          set -e
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::upstream check refused or failed for at least one package (exit $rc); evidence is in updates.json and the log above. Successful updates still proceed; refused packages stay at their current version and retry next run."
+            echo "### Upstream check refusal (exit $rc)" >> "$GITHUB_STEP_SUMMARY"
+            echo "See updates.json evidence in the deterministic-upstream-patch artifact / run log." >> "$GITHUB_STEP_SUMMARY"
+          fi
           packages=$(git diff --name-only -- packages/ | awk -F/ 'NF == 3 && $1 == "packages" {print $2}' | sort -u)
           if [ -z "$packages" ]; then
             echo 'changed=false' >> "$GITHUB_OUTPUT"
@@ -58,6 +67,7 @@ jobs:
     needs: update
     if: needs.update.outputs.changed == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     container: archlinux:base-devel
     permissions:
       contents: read
@@ -99,6 +109,7 @@ jobs:
     needs: [update, build]
     if: always() && needs.update.outputs.changed == 'true' && needs.build.result == 'failure'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       actions: write
       contents: write
@@ -122,10 +133,25 @@ jobs:
         env:
           PKGBASE: ${{ matrix.pkgbase }}
         run: |
-          if [ -f "build-logs/$PKGBASE.status" ] && [ "$(cat "build-logs/$PKGBASE.status")" = failure ]; then
-            echo 'required=true' >> "$GITHUB_OUTPUT"
-          else
+          # Only an explicit success means no repair. A missing or unknown
+          # status (checkout/apply/infra death before the status was
+          # written, cancelled leg) must not be read as success: this job
+          # only runs when the build matrix already failed.
+          status=''
+          if [ -f "build-logs/$PKGBASE.status" ]; then
+            status=$(cat "build-logs/$PKGBASE.status")
+          fi
+          if [ "$status" = success ]; then
             echo 'required=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'required=true' >> "$GITHUB_OUTPUT"
+            if [ "$status" != failure ]; then
+              echo "::warning::build status for $PKGBASE is '${status:-missing}', not success; treating it as needing repair"
+              mkdir -p build-logs
+              if [ ! -f "build-logs/$PKGBASE.log" ]; then
+                printf '%s\n' "No build log was produced for $PKGBASE (status: ${status:-missing}). The build leg failed before recording a result, e.g. checkout, patch apply, cancellation or infra failure; diagnose from the workflow run." > "build-logs/$PKGBASE.log"
+              fi
+            fi
           fi
       - id: existing
         if: steps.need.outputs.required == 'true'
@@ -161,12 +187,13 @@ jobs:
         env:
           PKGBASE: ${{ matrix.pkgbase }}
           RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           EVIDENCE_PATH: ${{ runner.temp }}/release-evidence.json
           LOG_PATH: build-logs/${{ matrix.pkgbase }}.log
         run: |
-          python3 - "$PKGBASE" "$RUN_ID" "$EVIDENCE_PATH" "$LOG_PATH" "$RUNNER_TEMP/router-request.json" <<'PY'
+          python3 - "$PKGBASE" "$RUN_ID" "$RUN_ATTEMPT" "$EVIDENCE_PATH" "$LOG_PATH" "$RUNNER_TEMP/router-request.json" <<'PY'
           import json, os, pathlib, subprocess, sys
-          pkgbase, run_id, evidence_path, log_path, output_path = sys.argv[1:]
+          pkgbase, run_id, run_attempt, evidence_path, log_path, output_path = sys.argv[1:]
           source = json.loads(pathlib.Path('updates.json').read_text())[pkgbase]
           pathlib.Path(evidence_path).write_text(json.dumps(source))
           folder = pathlib.Path('packages') / pkgbase
@@ -194,11 +221,32 @@ jobs:
                   'git_status': run('git', 'status', '--porcelain'),
               },
           }
+          # Shrink the largest field by half each round. Every round
+          # strictly removes characters (a 1-char field becomes empty),
+          # so this always terminates -- unlike slicing off len//2, which
+          # is the identity at length 1 and spun forever when the rest of
+          # the bundle alone exceeded the cap.
+          while len(json.dumps(bundle)) > 15500:
+              candidates = [
+                  ('update_patch', bundle),
+                  ('release_notes', bundle['release']),
+                  ('deterministic_repair_attempt', bundle),
+                  ('catalog_validation', bundle),
+                  ('changed_files', bundle['catalog_state']),
+                  ('git_status', bundle['catalog_state']),
+              ]
+              key, container = max(candidates, key=lambda item: len(str(item[1].get(item[0], ''))))
+              value = str(container.get(key, ''))
+              if not value:
+                  break
+              container[key] = value[:len(value) // 2]
           evidence = json.dumps(bundle)
-          while len(evidence) > 15500 and bundle['update_patch']:
-              bundle['update_patch'] = bundle['update_patch'][len(bundle['update_patch']) // 2:]
-              bundle['release']['release_notes'] = bundle['release']['release_notes'][:500]
-              evidence = json.dumps(bundle)
+          if len(evidence) > 15500:
+              # Non-shrinkable release metadata alone exceeds the cap:
+              # send a bounded deterministic excerpt, never an oversize
+              # bundle the router rejects.
+              evidence = evidence[:15500]
+          assert len(evidence) <= 15500
           files, total = [], 0
           for name in ('PKGBUILD', '.SRCINFO', 'package.toml', 'RATIONALE.md', 'repairs.toml'):
               path = folder / name
@@ -210,10 +258,13 @@ jobs:
               files.append({'path': f'{folder.as_posix()}/{name}', 'content': content})
               total += len(content)
           payload = {
-              'request_id': f'upstream-{run_id}-{pkgbase}', 'pkgbase': pkgbase,
+              # Attempt included: a re-run with any payload byte changed
+              # must not replay/conflict with the first attempt's cached
+              # terminal response (409 request_id_payload_mismatch).
+              'request_id': f'upstream-{run_id}-{run_attempt}-{pkgbase}', 'pkgbase': pkgbase,
               'reason': 'build_repair', 'session_key': f'upstream-{pkgbase}',
               'files': files, 'upstream_evidence': evidence,
-              'build_log_excerpt': pathlib.Path(log_path).read_text(errors='replace')[-8000:]
+              'build_log_excerpt': read(log_path, 8000)
           }
           pathlib.Path(output_path).write_text(json.dumps(payload))
           PY
@@ -250,7 +301,7 @@ jobs:
             The configured upstream asset and its SHA-256 manifest entry were verified. The deterministic version update failed its isolated Arch build, so this PR contains the repair: the deterministic repair catalogue first, and only if no known signature matched, one bounded LLM-proposed repair made from the full evidence bundle (release, diff, build log, catalog validation and state).
 
             The repair job did not execute the recipe and preserved the verified asset URL and checksum. This PR merges automatically when the normal secretless pull-request build passes and only packages/ changed.
-
+          add-paths: packages/**
       - name: Start the branch build check
         if: steps.pr.outputs.pull-request-number != ''
         env:
@@ -270,6 +321,7 @@ jobs:
     needs: [update, build]
     if: needs.update.outputs.changed == 'true' && needs.build.result == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
       actions: write
