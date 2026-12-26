@@ -1,0 +1,19 @@
+pkgname='ferricone-bin'
+pkgver='1.4.0'
+pkgrel=1
+pkgdesc='Media player on libVLC 4 with a redesigned interface and a library'
+arch=('x86_64')
+url='https://nobledoodle.github.io/ferricone/'
+license=('GPL-3.0-or-later')
+depends=('dbus' 'e2fsprogs' 'fontconfig' 'freetype2' 'fribidi' 'gcc-libs' 'glib2' 'glibc' 'gmp' 'gnutls' 'harfbuzz' 'lame' 'libcap' 'libdrm' 'libgcrypt' 'libglvnd' 'libgpg-error' 'libogg' 'libpng' 'libpulse' 'libva' 'libvdpau' 'libvorbis' 'libx11' 'libxcb' 'libxcursor' 'libxext' 'libxi' 'libxkbcommon' 'libxkbcommon-x11' 'libxrender' 'lz4' 'mpg123' 'opus' 'systemd-libs' 'wayland' 'xz' 'zlib' 'zstd')
+optdepends=('alsa-lib: some libVLC plugins' 'libsecret: some libVLC plugins' 'libxcb: some libVLC plugins' 'mesa: some libVLC plugins' 'systemd-libs: some libVLC plugins' 'xcb-util-keysyms: some libVLC plugins' 'xdg-desktop-portal: file dialogs')
+provides=('ferricone')
+conflicts=('ferricone')
+source=('ferricone-bin.pkg.tar.zst::https://github.com/NobleDoodle/ferricone/releases/download/v1.4.0/ferricone-1.4.0-1-x86_64.pkg.tar.zst')
+sha256sums=('f883d2678307ee2a9c7430775a53d6eaeca20450ff7cb3342e41e1d61fd5fe6a')
+noextract=('ferricone-bin.pkg.tar.zst')
+options=('!strip' '!debug')
+
+package() {
+  bsdtar -xf "$srcdir/ferricone-bin.pkg.tar.zst" -C "$pkgdir" --exclude='.PKGINFO' --exclude='.BUILDINFO' --exclude='.MTREE' --exclude='.INSTALL' --exclude='.Changelog'
+}
