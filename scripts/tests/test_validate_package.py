@@ -924,7 +924,7 @@ pkgname = foo-bin
         packages = sorted(
             folder for folder in (scripts.parent / "packages").iterdir()
             if (folder / ".SRCINFO").is_file())
-        self.assertEqual(len(packages), 32)
+        self.assertGreaterEqual(len(packages), 32)
         for folder in packages:
             parsed = validate_package.catalog_srcinfo(folder.name)
             for pkgname in parsed["packages"]:

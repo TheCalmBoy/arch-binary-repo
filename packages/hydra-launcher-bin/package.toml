@@ -1,0 +1,6 @@
+pkgbase = "hydra-launcher-bin"
+source = "aur"
+aur_pkgbase = "hydra-launcher-bin"
+acquisition = "aur-recipe"
+build_method = "upstream_binary"
+source_origin = "aur"
