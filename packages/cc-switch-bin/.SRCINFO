@@ -1,0 +1,18 @@
+pkgbase = cc-switch-bin
+	pkgdesc = A cross-platform desktop All-in-One assistant tool for Claude Code, Codex & Gemini CLI.
+	pkgver = 4.0.63
+	pkgrel = 1
+	url = https://github.com/farion1231/cc-switch
+	arch = x86_64
+	license = mit
+	depends = libayatana-appindicator
+	depends = webkit2gtk-4.1
+	depends = gtk3
+	provides = cc-switch
+	conflicts = cc-switch
+	options = !strip
+	options = !debug
+	source = CC-Switch-v4.0.63-Linux-x86_64.deb::https://github.com/farion1231/cc-switch/releases/download/v4.0.63/CC-Switch-v4.0.63-Linux-x86_64.deb
+	sha256sums = c456340c093a58ddd4544d8b449fc82c79267d306bbfff5bbfacd9bbd95aa3b8
+
+pkgname = cc-switch-bin

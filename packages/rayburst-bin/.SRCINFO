@@ -1,0 +1,21 @@
+pkgbase = rayburst-bin
+	pkgdesc = Redefining the open-source download manager.
+	pkgver = 4.1.4
+	pkgrel = 2
+	url = https://rayburst.pages.dev/
+	arch = x86_64
+	license = MIT
+	depends = gtk3
+	depends = gdk-pixbuf2
+	depends = webkit2gtk-4.1
+	depends = libayatana-appindicator
+	depends = libappindicator
+	depends = hicolor-icon-theme
+	provides = rayburst=4.1.4
+	conflicts = rayburst
+	source = rayburst-4.1.4-x86_64.deb::https://github.com/AnInsomniacy/rayburst/releases/download/v4.1.4/Rayburst_4.1.4_amd64.deb
+	source = LICENSE-4.1.4::https://raw.githubusercontent.com/AnInsomniacy/rayburst/v4.1.4/LICENSE
+	sha256sums = b483a572d2115bb1fb1c98d0e78295396ae278d2374983400afeb6a6e5012b57
+	sha256sums = 82e71190970399412c9e40fc3f4e2dc1cb070d56433ee7f25af7a4e67f401f0e
+
+pkgname = rayburst-bin
