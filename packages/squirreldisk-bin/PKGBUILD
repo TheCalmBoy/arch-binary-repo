@@ -1,0 +1,28 @@
+pkgname='squirreldisk-bin'
+pkgver='2.7.0'
+pkgrel=1
+pkgdesc='Upstream squirreldisk binary repackaged for Arch Linux'
+arch=('x86_64')
+url='https://github.com/adileo/squirreldisk'
+license=('custom')
+depends=('alsa-lib' 'gcc-libs' 'glibc')
+source=('squirreldisk-bin.tar.gz::https://github.com/adileo/squirreldisk/releases/download/v2.7.0/SquirrelDisk-Linux-x86_64.tar.gz')
+sha256sums=('aa3cdb97e1eda186a7372def550ae68bc3c0e93aa14a45e21cb174f04d3cbbb5')
+noextract=('squirreldisk-bin.tar.gz')
+options=('!strip' '!debug')
+
+package() {
+  install -d "$pkgdir/opt/squirreldisk-bin"
+  bsdtar -xf "$srcdir/squirreldisk-bin.tar.gz" -C "$pkgdir/opt/squirreldisk-bin" --strip-components=1
+  install -d "$pkgdir/usr/bin"
+  ln -sf '/opt/squirreldisk-bin/squirreldisk' "$pkgdir/usr/bin/squirreldisk"
+  install -d "$pkgdir/usr/share/applications"
+  cat > "$pkgdir/usr/share/applications/squirreldisk.desktop" <<'DESKTOP'
+[Desktop Entry]
+Name=squirreldisk
+Exec=/usr/bin/squirreldisk %U
+Terminal=false
+Type=Application
+Categories=Network;WebBrowser;
+DESKTOP
+}
