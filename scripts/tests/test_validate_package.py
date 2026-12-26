@@ -954,9 +954,9 @@ pkgname = foo-bin
         gui = validate_package.srcinfo_spec(
             validate_package.catalog_srcinfo("omniroute-rust-gui"),
             "omniroute-rust-gui", arch="x86_64")
-        self.assertIn("omniroute-rust=1.2.3-30", gui["depends"])
+        self.assertIn("omniroute-rust=1.2.3-31", gui["depends"])
         versions = validate_package.own_package_versions()
-        self.assertEqual(versions["omniroute-rust"], "1.2.3-30")
+        self.assertEqual(versions["omniroute-rust"], "1.2.3-31")
         self.assertEqual(len(versions), 32)
 
 
