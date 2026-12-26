@@ -4,6 +4,11 @@ on:
   repository_dispatch:
     types: [daily-maintenance]
   workflow_dispatch:
+    inputs:
+      issue_numbers:
+        description: Optional comma-separated request issues to verify and close if published
+        type: string
+        default: ''
 
 permissions:
   contents: write
@@ -54,4 +59,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           REPO_BASE_URL: ${{ vars.REPO_BASE_URL || format('https://github.com/{0}/releases/download/{1}', github.repository, vars.REPO_RELEASE_TAG || 'repository') }}
+          ISSUE_NUMBERS: ${{ inputs.issue_numbers }}
         run: python3 scripts/reconcile-package-issues.py
