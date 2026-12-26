@@ -1,0 +1,20 @@
+pkgname='clash-party-bin'
+pkgver='2.0.6'
+pkgrel=1
+pkgdesc='Candidate package for clash-party-bin'
+arch=('x86_64')
+url='https://clashparty.org'
+license=('unknown')
+depends=('alsa-lib' 'gtk3' 'libnotify' 'nss' 'libxss' 'libxtst' 'xdg-utils' 'at-spi2-core' 'util-linux-libs' 'libsecret' 'wl-clipboard')
+provides=('mihomo-party')
+conflicts=('mihomo-party')
+source=('clash-party-bin.pkg.tar.zst::https://github.com/mihomo-party-org/clash-party/releases/download/v2.0.6/clash-party-linux-2.0.6-x64.pkg.tar.zst')
+sha256sums=('a5e83a9daf48e0929d88089c720511e86f1c4abaaa8ce2ff825b37220c12dd4b')
+noextract=('clash-party-bin.pkg.tar.zst')
+options=('!strip' '!debug')
+
+package() {
+  bsdtar -xf "$srcdir/clash-party-bin.pkg.tar.zst" -C "$pkgdir" --exclude='.PKGINFO' --exclude='.BUILDINFO' --exclude='.MTREE' --exclude='.INSTALL' --exclude='.Changelog'
+  install -d "$pkgdir/usr/bin"
+  ln -sf '/opt/clash-party/mihomo-party' "$pkgdir"/'usr/bin/mihomo-party'
+}

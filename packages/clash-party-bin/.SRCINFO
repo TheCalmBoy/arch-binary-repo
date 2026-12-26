@@ -1,0 +1,27 @@
+pkgbase = clash-party-bin
+	pkgdesc = Candidate package for clash-party-bin
+	pkgver = 2.0.6
+	pkgrel = 1
+	url = https://clashparty.org
+	arch = x86_64
+	license = unknown
+	depends = alsa-lib
+	depends = gtk3
+	depends = libnotify
+	depends = nss
+	depends = libxss
+	depends = libxtst
+	depends = xdg-utils
+	depends = at-spi2-core
+	depends = util-linux-libs
+	depends = libsecret
+	depends = wl-clipboard
+	provides = mihomo-party
+	conflicts = mihomo-party
+	source = clash-party-bin.pkg.tar.zst::https://github.com/mihomo-party-org/clash-party/releases/download/v2.0.6/clash-party-linux-2.0.6-x64.pkg.tar.zst
+	sha256sums = a5e83a9daf48e0929d88089c720511e86f1c4abaaa8ce2ff825b37220c12dd4b
+	noextract = clash-party-bin.pkg.tar.zst
+	options = !strip
+	options = !debug
+
+pkgname = clash-party-bin

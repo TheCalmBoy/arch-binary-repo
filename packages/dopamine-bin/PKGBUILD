@@ -1,0 +1,20 @@
+pkgname='dopamine-bin'
+pkgver='3.0.14'
+pkgrel=1
+pkgdesc='The audio player that keeps it simple.'
+arch=('x86_64')
+url='https://github.com/digimezzo/dopamine'
+license=('GPL-3.0')
+depends=('gtk3' 'libnotify' 'nss' 'libxss' 'libxtst' 'xdg-utils' 'at-spi2-core')
+provides=('Dopamine')
+conflicts=('Dopamine')
+source=('dopamine-bin.pkg.tar.zst::https://github.com/digimezzo/dopamine/releases/download/v3.0.14/Dopamine-3.0.14.pacman')
+sha256sums=('188137342b969d94aa8a88e35cb5f9056bc3c19638b9dcd3d61bb40fd46266e2')
+noextract=('dopamine-bin.pkg.tar.zst')
+options=('!strip' '!debug')
+
+package() {
+  bsdtar -xf "$srcdir/dopamine-bin.pkg.tar.zst" -C "$pkgdir" --exclude='.PKGINFO' --exclude='.BUILDINFO' --exclude='.MTREE' --exclude='.INSTALL' --exclude='.Changelog'
+  install -d "$pkgdir/usr/bin"
+  ln -sf '/opt/Dopamine/dopamine' "$pkgdir"/'usr/bin/dopamine'
+}

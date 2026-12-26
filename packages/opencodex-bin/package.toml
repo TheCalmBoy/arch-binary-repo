@@ -1,0 +1,6 @@
+pkgbase = "opencodex-bin"
+source = "aur"
+aur_pkgbase = "opencodex-bin"
+acquisition = "aur-recipe"
+build_method = "upstream_binary"
+source_origin = "aur"
