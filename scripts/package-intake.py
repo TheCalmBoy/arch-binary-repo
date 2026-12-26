@@ -365,6 +365,28 @@ def one_line(value):
     return " ".join(str(value).split())
 
 
+def template_tracking_patterns(asset_name, url, tag, version):
+    """Template BOTH tag and version occurrences in asset/URL patterns.
+
+    A download URL contains the tag in its path and often the bare
+    version in the asset filename; templating only one leaves a literal
+    version that points the next update at the old file.
+    """
+    def template(text):
+        out = text
+        if tag and tag in out:
+            out = out.replace(tag, "{tag}")
+        if version and version != tag and version in out:
+            out = out.replace(version, "{pkgver}")
+        return out if out != text else None
+    return template(asset_name), template(url)
+
+
+def skip_aur_reference(env=None):
+    env = os.environ if env is None else env
+    return env.get("INTAKE_SKIP_AUR_REFERENCE", "").strip().lower() in {"1", "true", "yes"}
+
+
 def _validate_recipe_inputs(pkgbase, version, repo, source_name, source, checksum):
     """Fail closed on fields that are interpolated into PKGBUILD/.SRCINFO."""
     if not NAME.fullmatch(str(pkgbase)):
@@ -705,13 +727,13 @@ def inspect_deb_package(archive_path):
                                  truncated=data_truncated, desktop_text=desktop_text)
 
 
-def render_deb_recipe(pkgbase, version, repo, source_name, source, checksum, deb_evidence, launcher=None):
+def render_deb_recipe(pkgbase, version, repo, source_name, source, checksum, deb_evidence, launcher=None, fallback_description='', fallback_license=''):
     """Repackage a .deb payload so the package never ships the .deb itself."""
     _validate_recipe_inputs(pkgbase, version, repo, source_name, source, checksum)
     control = deb_evidence["control"]
-    description = one_line(control.get("description") or f"Candidate package for {pkgbase}")[:200]
+    description = one_line(control.get("description") or fallback_description or f"Candidate package for {pkgbase}")[:200]
     url = one_line(control.get("homepage") or f"https://github.com/{repo}")
-    licenses = [one_line(control["license"])] if control.get("license") else ["custom"]
+    licenses = [one_line(control["license"])] if control.get("license") else [one_line(fallback_license) or "custom"]
     optional = [f"{name}: recommended by upstream" for name in deb_evidence["recommends"]]
     pkgbuild_lines = [
         f"pkgname={shell_quote(pkgbase)}",
@@ -760,26 +782,28 @@ def render_deb_recipe(pkgbase, version, repo, source_name, source, checksum, deb
     return pkgbuild, "\n".join(srcinfo_lines) + "\n"
 
 
-def render_generic_recipe(pkgbase, version, repo, asset_name, source, checksum):
+def render_generic_recipe(pkgbase, version, repo, asset_name, source, checksum, fallback_description='', fallback_license=''):
     _validate_recipe_inputs(pkgbase, version, repo, asset_name, source, checksum)
+    description = one_line(fallback_description)[:200] or f"Candidate package for {pkgbase}"
+    license_name = one_line(fallback_license) or "custom"
     pkgbuild = (
         f"pkgname={shell_quote(pkgbase)}\npkgver={shell_quote(version)}\npkgrel=1\n"
-        f"pkgdesc={shell_quote(f'Candidate package for {pkgbase}')}\n"
+        f"pkgdesc={shell_quote(description)}\n"
         f"arch=('x86_64')\nurl={shell_quote(f'https://github.com/{repo}')}\n"
-        f"license=('custom')\nsource=({shell_quote(source)})\n"
+        f"license=({shell_quote(license_name)})\nsource=({shell_quote(source)})\n"
         f"sha256sums=({shell_quote(checksum)})\n\npackage() {{\n"
         f"  install -d \"$pkgdir/opt/{pkgbase}\"\n"
         f"  bsdtar -xf \"$srcdir/{asset_name}\" -C \"$pkgdir/opt/{pkgbase}\"\n}}\n"
     )
     srcinfo = (
-        f"pkgbase = {pkgbase}\n\tpkgdesc = Candidate package for {pkgbase}\n\tpkgver = {version}\n\tpkgrel = 1\n"
-        f"\turl = https://github.com/{repo}\n\tarch = x86_64\n\tlicense = custom\n\tsource = {source}\n"
+        f"pkgbase = {pkgbase}\n\tpkgdesc = {description}\n\tpkgver = {version}\n\tpkgrel = 1\n"
+        f"\turl = https://github.com/{repo}\n\tarch = x86_64\n\tlicense = {license_name}\n\tsource = {source}\n"
         f"\tsha256sums = {checksum}\n\npkgname = {pkgbase}\n"
     )
     return pkgbuild, srcinfo
 
 
-def render_arch_package_recipe(pkgbase, version, repo, source_name, source, checksum, archive_evidence, launcher=None):
+def render_arch_package_recipe(pkgbase, version, repo, source_name, source, checksum, archive_evidence, launcher=None, fallback_description='', fallback_license=''):
     """Repackage a verified upstream Arch package instead of nesting its own metadata files.
 
     The source keeps a version-independent local file name so release updates only
@@ -787,9 +811,9 @@ def render_arch_package_recipe(pkgbase, version, repo, source_name, source, chec
     """
     _validate_recipe_inputs(pkgbase, version, repo, source_name, source, checksum)
     metadata = archive_evidence["metadata"]
-    description = one_line(metadata.get("pkgdesc") or f"Candidate package for {pkgbase}")[:200]
+    description = one_line(metadata.get("pkgdesc") or fallback_description or f"Candidate package for {pkgbase}")[:200]
     url = one_line(metadata.get("url") or f"https://github.com/{repo}")
-    licenses = [one_line(item) for item in metadata.get("license") or []] or ["custom"]
+    licenses = [one_line(item) for item in metadata.get("license") or []] or [one_line(fallback_license) or "custom"]
     upstream_name = one_line(metadata.get("pkgname") or "")
     # Re-validate at the render boundary even if evidence was hand-built:
     # upstream replaces/conflicts/provides/backup never reach the recipe
@@ -1095,7 +1119,7 @@ def main():
     aur_request = urllib.request.Request(f"https://aur.archlinux.org/rpc/?{aur_query}", headers={"User-Agent": "arch-binary-repo-intake/1"})
     with urllib.request.urlopen(aur_request, timeout=20) as response:
         aur_results = json.load(response).get("results", [])
-    aur_reference = any(item.get("PackageBase") == pkgbase for item in aur_results)
+    aur_reference = (not skip_aur_reference()) and any(item.get("PackageBase") == pkgbase for item in aur_results)
     if aur_reference:
         subprocess.run([sys.executable, str(ROOT / "scripts" / "add-aur-package.py"), pkgbase], check=True)
     releases = get_json(f"https://api.github.com/repos/{repo}/releases?per_page=30")
@@ -1184,8 +1208,8 @@ def main():
             f"GitHub asset digest for {asset_name} does not match the "
             "downloaded bytes; refusing to package a mismatching download")
     if checksum_asset or api_digest:
-        asset_pattern = asset_name.replace(tag, "{tag}") if tag in asset_name else asset_name.replace(version, "{pkgver}") if version in asset_name else None
-        source_pattern = asset["browser_download_url"].replace(tag, "{tag}") if tag in asset["browser_download_url"] else asset["browser_download_url"].replace(version, "{pkgver}") if version in asset["browser_download_url"] else None
+        asset_pattern, source_pattern = template_tracking_patterns(
+            asset_name, asset["browser_download_url"], tag, version)
         if asset_pattern and source_pattern and tag.startswith("v"):
             metadata.extend([
                 f'github_repo = {json.dumps(repo)}',
@@ -1197,20 +1221,32 @@ def main():
             metadata.append(
                 f'srcinfo_source = {json.dumps(source_name + "::" + source_pattern)}')
     (destination / "package.toml").write_text("\n".join(metadata) + "\n", encoding="utf-8")
+    repo_description = repo_license = ""
+    try:
+        repo_meta = get_json(f"https://api.github.com/repos/{repo}")
+        repo_description = repo_meta.get("description") or ""
+        repo_license = ((repo_meta.get("license") or {}).get("spdx_id") or "")
+        if repo_license == "NOASSERTION":
+            repo_license = ""
+    except (urllib.error.URLError, TimeoutError, ValueError):
+        pass
     launcher = launcher_for(archive_evidence, deb_evidence, elf_evidence, pkgbase)
     if not aur_reference:
         if archive_evidence:
             recipe = render_arch_package_recipe(pkgbase, version, repo, source_name, source, checksum,
-                                                archive_evidence, launcher=launcher)
+                                                archive_evidence, launcher=launcher,
+                                                fallback_description=repo_description, fallback_license=repo_license)
         elif deb_evidence:
             recipe = render_deb_recipe(pkgbase, version, repo, source_name, source, checksum,
-                                       deb_evidence, launcher=launcher)
+                                       deb_evidence, launcher=launcher,
+                                       fallback_description=repo_description, fallback_license=repo_license)
         elif tar_evidence:
             recipe = load_script_module("archive_layout", "archive_layout.py").render_archive_recipe(
                 pkgbase, tag_pkgver, repo, source_name, source, checksum, tar_evidence, elf_evidence,
                 pkgrel=tag_pkgrel)
         else:
-            recipe = render_generic_recipe(pkgbase, version, repo, asset_name, source, checksum)
+            recipe = render_generic_recipe(pkgbase, version, repo, asset_name, source, checksum,
+                                       fallback_description=repo_description, fallback_license=repo_license)
         (destination / "PKGBUILD").write_text(recipe[0], encoding="utf-8")
         (destination / ".SRCINFO").write_text(recipe[1], encoding="utf-8")
     ranking = None
