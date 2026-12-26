@@ -78,14 +78,48 @@ EXTERNAL_DEPENDENCIES = {
 
 def own_package_names():
     """Package names this repository itself ships, from packages/*/.SRCINFO."""
-    names = set()
+    return set(own_package_versions())
+
+
+def own_package_versions():
+    """Map pkgname -> "pkgver-pkgrel" for packages this repository ships."""
+    versions = {}
     packages_dir = Path(__file__).resolve().parent.parent / "packages"
     for srcinfo in packages_dir.glob("*/.SRCINFO"):
+        pkgver = pkgrel = ""
+        names = []
         for line in srcinfo.read_text(encoding="utf-8").splitlines():
             key, sep, value = line.partition("=")
-            if sep and key.strip() == "pkgname" and value.strip():
-                names.add(value.strip())
-    return names
+            if not sep:
+                continue
+            key, value = key.strip(), value.strip()
+            if key == "pkgver":
+                pkgver = value
+            elif key == "pkgrel":
+                pkgrel = value
+            elif key == "pkgname" and value:
+                names.append(value)
+        for name in names:
+            versions[name] = f"{pkgver}-{pkgrel}" if pkgrel else pkgver
+    return versions
+
+
+def own_dependency_satisfied(dependency, own_versions):
+    """False only for an exact pin the sibling recipe does not match.
+
+    An exact pin (omniroute-rust=$pkgver-$pkgrel) mismatching the
+    sibling recipe makes the pair uninstallable however cleanly both
+    build, so it must not be exempted blind. Other operators keep
+    the plain own-repo exemption (None).
+    """
+    match = re.fullmatch(r"([A-Za-z0-9@._+-]+)=(.+)", dependency.strip())
+    if not match:
+        return None
+    name, wanted = match.groups()
+    sibling = own_versions.get(name)
+    if not sibling:
+        return None
+    return sibling == wanted.strip()
 
 
 # --- catalog allowlist ---------------------------------------------------
@@ -313,7 +347,7 @@ def pacman_resolves(dependency):
     return result.returncode == 0
 
 
-def verify_dependencies(dependencies, own_packages=None):
+def verify_dependencies(dependencies, own_packages=None, own_versions=None):
     """Hard gate: every declared dependency must resolve or be a named exception.
 
     Runs in the clean build container against current Arch repositories,
@@ -326,12 +360,19 @@ def verify_dependencies(dependencies, own_packages=None):
     unsatisfied = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     if not unsatisfied:
         raise SystemExit(f"could not evaluate declared dependencies: {result.stderr.strip()[:300]}")
+    if own_versions is None and own_packages is None:
+        own_versions = own_package_versions()
     if own_packages is None:
-        own_packages = own_package_names()
+        own_packages = set(own_versions or ())
     unavailable = []
     missing = []
     for dependency in unsatisfied:
         name = dependency_name(dependency)
+        if name in own_packages and own_versions is not None:
+            if own_dependency_satisfied(dependency, own_versions) is False:
+                unavailable.append(
+                    f"{dependency} (sibling recipe ships {own_versions[name]})")
+                continue
         if name in own_packages or name in EXTERNAL_DEPENDENCIES:
             print(f"::warning::declared dependency is provided outside the configured repositories: {dependency}")
         elif pacman_resolves(dependency):

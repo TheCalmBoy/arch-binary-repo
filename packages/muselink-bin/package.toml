@@ -1,0 +1,11 @@
+pkgbase = "muselink-bin"
+source = "custom"
+acquisition = "upstream-binary"
+github_repo = "Aenvo/MuseLink"
+release_version_format = "v-strip"
+release_asset = "MuseLink-{pkgver}-linux-x64.deb"
+checksum_asset = "SHA256SUMS.txt"
+srcinfo_source = "muselink-{pkgver}.deb::https://github.com/Aenvo/MuseLink/releases/download/{tag}/MuseLink-{pkgver}-linux-x64.deb"
+include_prereleases = false
+build_method = "upstream_binary"
+source_origin = "github_release"

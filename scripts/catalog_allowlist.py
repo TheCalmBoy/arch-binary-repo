@@ -10,6 +10,15 @@ the catalog are planned for ``repo-remove`` plus file pruning, even when
 nothing new was built.  Artifact-declared ``replaces`` is never honoured
 by removing anything: only absence from the catalog removes a package.
 
+Published identity is ``(pkgname, arch)``, never pkgname alone: an ``any``
+file and an ``x86_64`` file for one pkgname are different identities, so
+deduplication must not prune the catalog-correct arch merely because the
+versions tie.  A same-version artifact is only dropped as an unchanged
+rebuild when arch *and* pkgbase both match the published file; an arch
+change or a pkgbase rename at the same version is a real change that must
+publish, and the expected final pkgbase always comes from the catalog,
+not from the previously published file's stale ``.PKGINFO``.
+
 There is no human review and no model in this decision path.  Every run
 emits a machine-readable evidence bundle (catalog state, incoming and
 previous artifact metadata with hashes, published status, the diff and
@@ -244,11 +253,17 @@ def normalize_artifact(path, metadata, sha256):
 
 
 def deletion_pending(status_entries, catalog):
-    """Published status entries whose package left the catalog."""
+    """Published status entries that no longer match the catalog.
+
+    That is a package that left the catalog, or a pkgname whose pkgbase
+    was renamed/moved: either way a publish run is pending (the sentinel
+    build job), so the deletion or the rename actually propagates
+    instead of the published status disagreeing with git forever.
+    """
     stale = []
     for entry in status_entries or []:
         name, pkgbase = entry.get("name"), entry.get("pkgbase")
-        if name not in catalog["pkgnames"] or pkgbase not in catalog["packages"]:
+        if catalog["pkgnames"].get(name) != pkgbase:
             stale.append({"name": name, "pkgbase": pkgbase,
                           "version": entry.get("version")})
     return stale
@@ -273,16 +288,22 @@ def plan_publish(catalog, incoming, previous, status_entries=None, gather_errors
                    path=record["path"])
 
     # --- incoming artifacts against the git allowlist -------------------
-    seen_names, seen_files = {}, {}
+    # Identity is (pkgname, arch): the same pkgname for two arches is two
+    # identities, not a duplicate; only a repeated identity is ambiguous.
+    seen_identities, seen_files = {}, {}
     updated_bases = set()
     for record in incoming:
         name, base = record["pkgname"], record["pkgbase"]
-        if name in seen_names:
+        identity = (name, record["arch"])
+        if identity in seen_identities:
             _error(errors, "duplicate_pkgname",
-                   f"two incoming artifacts declare pkgname {name}",
-                   "build each pkgname once; duplicates make signing ambiguous",
-                   pkgname=name, paths=[seen_names[name], record["path"]])
-        seen_names[name] = record["path"]
+                   f"two incoming artifacts declare pkgname {name} "
+                   f"for arch {record['arch']}",
+                   "build each (pkgname, arch) once; duplicates make "
+                   "signing ambiguous",
+                   pkgname=name, arch=record["arch"],
+                   paths=[seen_identities[identity], record["path"]])
+        seen_identities[identity] = record["path"]
         if record["filename"] in seen_files:
             _error(errors, "duplicate_filename",
                    f"two incoming artifacts share filename {record['filename']}",
@@ -372,31 +393,58 @@ def plan_publish(catalog, incoming, previous, status_entries=None, gather_errors
                    pkgbase=base, missing=missing)
 
     # --- previously published state --------------------------------------
-    previous_by_name = {}
+    # Keyed by (pkgname, arch): deduplicating by pkgname alone made an
+    # any/x86_64 pair at the same version keep whichever path sorted
+    # first and prune the other -- deleting the catalog-correct file.
+    # Only a repeated identity is a duplicate worth pruning here; a
+    # stale-arch identity is pruned later, once it is known whether a
+    # catalog-arch replacement exists.
+    previous_by_identity = {}
     delete_files = []
     for record in sorted(previous, key=lambda item: item["path"]):
-        current = previous_by_name.get(record["pkgname"])
+        identity = (record["pkgname"], record["arch"])
+        current = previous_by_identity.get(identity)
         if current is None:
-            previous_by_name[record["pkgname"]] = record
+            previous_by_identity[identity] = record
             continue
         keep, drop = (record, current) if vercmp(record["version"],
                                                  current["version"]) > 0 \
             else (current, record)
-        previous_by_name[record["pkgname"]] = keep
+        previous_by_identity[identity] = keep
         delete_files.append(drop["path"])
         warnings.append({
             "code": "duplicate_previous",
-            "message": f"previously published {record['pkgname']} had two "
-                       f"files; keeping {keep['filename']} "
-                       f"({keep['version']}), pruning {drop['filename']} "
-                       f"({drop['version']})",
-            "pkgname": record["pkgname"]})
+            "message": f"previously published {record['pkgname']} "
+                       f"({record['arch']}) had two files; keeping "
+                       f"{keep['filename']} ({keep['version']}), pruning "
+                       f"{drop['filename']} ({drop['version']})",
+            "pkgname": record["pkgname"], "arch": record["arch"]})
+    previous_by_name = {}
+    for (name, _arch), record in sorted(previous_by_identity.items()):
+        previous_by_name.setdefault(name, []).append(record)
     status_by_name = {}
+    status_by_identity = {}
     for entry in status_entries or []:
         if entry.get("name"):
             status_by_name[entry["name"]] = entry
-    for name, entry in sorted(status_by_name.items()):
-        restored = previous_by_name.get(name)
+            status_by_identity[(entry["name"], entry.get("arch"))] = entry
+    for (name, arch), entry in sorted(
+            status_by_identity.items(),
+            key=lambda item: (item[0][0], item[0][1] or "")):
+        if arch:
+            restored = previous_by_identity.get((name, arch))
+        else:
+            # Status entries without an arch match any published arch
+            # at that version; only warn when none of them agrees.
+            candidates = previous_by_name.get(name, [])
+            restored = next(
+                (item for item in candidates
+                 if item["version"] == entry.get("version")), None)
+            if restored is None:
+                for item in candidates:
+                    if restored is None or vercmp(
+                            item["version"], restored["version"]) > 0:
+                        restored = item
         if restored is not None and entry.get("version") != restored["version"]:
             warnings.append({
                 "code": "status_disagrees_with_signed_db",
@@ -406,34 +454,101 @@ def plan_publish(catalog, incoming, previous, status_entries=None, gather_errors
                            "status.json will be regenerated",
                 "pkgname": name, "status_version": entry.get("version"),
                 "published_version": restored["version"]})
+        catalog_pkgbase = catalog["pkgnames"].get(name)
+        if catalog_pkgbase is not None and \
+                entry.get("pkgbase") != catalog_pkgbase:
+            warnings.append({
+                "code": "status_pkgbase_mismatch",
+                "message": f"status.json says {name} belongs to pkgbase "
+                           f"{entry.get('pkgbase')} but the catalog binds "
+                           f"it to {catalog_pkgbase}; the catalog pkgbase "
+                           "wins and status.json will be regenerated",
+                "pkgname": name, "status_pkgbase": entry.get("pkgbase"),
+                "catalog_pkgbase": catalog_pkgbase})
 
     # --- downgrade / same-version-rewrite guard --------------------------
     for record in incoming:
         name = record["pkgname"]
-        restored = previous_by_name.get(name)
-        if restored is not None:
-            order = vercmp(record["version"], restored["version"])
-            if order < 0:
+        restored_identities = previous_by_name.get(name, [])
+        # The drop decision is per (pkgname, arch) identity; the
+        # downgrade decision is per pkgname, against the newest
+        # published version on any arch, so switching arch cannot
+        # smuggle a downgrade past the guard.
+        restored = previous_by_identity.get((name, record["arch"]))
+        newest = None
+        for item in restored_identities:
+            if newest is None or vercmp(item["version"],
+                                        newest["version"]) > 0:
+                newest = item
+        if newest is not None:
+            if vercmp(record["version"], newest["version"]) < 0:
                 _error(errors, "downgrade",
                        f"{name} {record['version']} would downgrade the "
-                       f"published {restored['version']}",
+                       f"published {newest['version']} ({newest['arch']})",
                        "raise pkgver/pkgrel (or add an epoch) in the recipe "
                        "and .SRCINFO; versions in this repository only go up",
                        pkgname=name, artifact_version=record["version"],
-                       published_version=restored["version"])
-            elif order == 0 and record["sha256"] != restored["sha256"]:
-                _error(errors, "same_version_different_content",
-                       f"{name} {record['version']} was already published "
-                       "with different content "
-                       f"(published sha256 {restored['sha256']}, "
-                       f"incoming sha256 {record['sha256']}); installed "
-                       "users would never see this as an upgrade",
-                       "bump pkgrel in the recipe and regenerate .SRCINFO, "
-                       "then rebuild; same-version content changes are "
-                       "never clobbered in place",
-                       pkgname=name, version=record["version"],
-                       published_sha256=restored["sha256"],
-                       incoming_sha256=record["sha256"])
+                       published_version=newest["version"],
+                       published_arch=newest["arch"])
+            elif restored is not None and \
+                    vercmp(record["version"], restored["version"]) == 0:
+                if restored["pkgbase"] != record["pkgbase"]:
+                    # Same version, same arch, different pkgbase: the
+                    # pkgbase was renamed/moved in the catalog. That is
+                    # a real change, not an unchanged rebuild -- dropping
+                    # it (as a pkgname-only check did) meant the rename
+                    # never propagated. Publish it so the signed file
+                    # and status carry the catalog pkgbase.
+                    warnings.append({
+                        "code": "pkgbase_rename_same_version",
+                        "message": f"{name} {record['version']} was "
+                                   f"published under pkgbase "
+                                   f"{restored['pkgbase']} and the catalog "
+                                   f"now binds it to {record['pkgbase']}; "
+                                   "publishing the same-version artifact "
+                                   "so the pkgbase rename propagates",
+                        "pkgname": name, "version": record["version"],
+                        "published_pkgbase": restored["pkgbase"],
+                        "catalog_pkgbase": record["pkgbase"]})
+                else:
+                    # Same version, arch and pkgbase already published:
+                    # never clobber it in place, but do not reject the
+                    # whole publish either -- non-reproducible rebuilds
+                    # of unchanged recipes would otherwise block every
+                    # unrelated package forever. Drop the incoming copy,
+                    # keep the signed published file, and warn loudly if
+                    # the content actually changed.
+                    record["_drop_same_version"] = True
+                    if record["sha256"] != restored["sha256"]:
+                        warnings.append({
+                            "code": "same_version_different_content",
+                            "message": f"{name} {record['version']} was already "
+                                       "published with different content "
+                                       f"(published sha256 {restored['sha256']}, "
+                                       f"incoming sha256 {record['sha256']}); "
+                                       "keeping the published file -- bump "
+                                       "pkgrel in the recipe and regenerate "
+                                       ".SRCINFO to ship changed content",
+                            "pkgname": name, "version": record["version"],
+                            "published_sha256": restored["sha256"],
+                            "incoming_sha256": record["sha256"]})
+            elif restored is None and any(
+                    vercmp(record["version"], item["version"]) == 0
+                    for item in restored_identities):
+                # Same version on a different arch: an arch change, not
+                # an unchanged rebuild. Keep it; the stale-arch file is
+                # pruned below once this replacement is in the plan.
+                warnings.append({
+                    "code": "arch_change_same_version",
+                    "message": f"{name} {record['version']} was published "
+                               f"for arch "
+                               f"{sorted({item['arch'] for item in restored_identities})} "
+                               f"and is now built for {record['arch']}; "
+                               "publishing it so the arch change propagates",
+                    "pkgname": name, "version": record["version"],
+                    "published_arches": sorted(
+                        {item["arch"] for item in restored_identities}),
+                    "artifact_arch": record["arch"]})
         else:
             status = status_by_name.get(name)
             if status is not None and status.get("version") and \
@@ -448,23 +563,85 @@ def plan_publish(catalog, incoming, previous, status_entries=None, gather_errors
                        pkgname=name, artifact_version=record["version"],
                        status_version=status["version"])
 
+    incoming = [r for r in incoming if not r.pop("_drop_same_version", False)]
+
     # --- deletion propagation ---------------------------------------------
-    remove_names = []
-    for name, record in sorted(previous_by_name.items()):
-        if name not in catalog["pkgnames"]:
-            remove_names.append(name)
+    # repo-remove is by pkgname (once, however many arches were
+    # published); file pruning is per (pkgname, arch) identity.
+    remove_names = sorted(name for name in previous_by_name
+                          if name not in catalog["pkgnames"])
+    incoming_by_name = {}
+    for record in incoming:
+        incoming_by_name.setdefault(record["pkgname"], []).append(record)
+
+    def catalog_arches(name):
+        pkgbase = catalog["pkgnames"].get(name)
+        if pkgbase is None:
+            return []
+        return catalog["packages"][pkgbase]["pkgnames"][name]["arch"]
+
+    for (name, arch), record in sorted(previous_by_identity.items()):
+        if name in remove_names:
             if record["path"] not in delete_files:
                 delete_files.append(record["path"])
-    incoming_names = {record["pkgname"] for record in incoming}
+            continue
+        if arch in catalog_arches(name):
+            continue
+        # Stale-arch identity (the catalog moved this pkgname to another
+        # arch). Prune it only when a catalog-arch replacement exists --
+        # an incoming artifact or an already-published correct-arch
+        # file. A sole stale-arch file is kept until its replacement is
+        # built; deleting it would remove the package from the repo.
+        replaced = any(item["arch"] in catalog_arches(name)
+                       for item in incoming_by_name.get(name, [])) or \
+            any(item["arch"] in catalog_arches(name)
+                for item in previous_by_name.get(name, []))
+        if replaced and record["path"] not in delete_files:
+            delete_files.append(record["path"])
+            warnings.append({
+                "code": "stale_arch_pruned",
+                "message": f"previously published {name} {record['version']} "
+                           f"for arch {arch} is not in the catalog arch "
+                           f"{catalog_arches(name)} and a catalog-arch "
+                           "replacement exists; pruning the stale-arch "
+                           "file and keeping the correct-arch file",
+                "pkgname": name, "arch": arch,
+                "catalog_arch": catalog_arches(name),
+                "path": record["path"]})
+    # --- expected final state ---------------------------------------------
+    # One entry per pkgname (the repository database's view), with the
+    # pkgbase taken from the catalog -- never from a previously
+    # published file, whose .PKGINFO still carries the old pkgbase
+    # after a rename and would make the rename look already-propagated.
     final = {}
-    for name, record in previous_by_name.items():
-        if name not in remove_names and name not in incoming_names:
-            final[name] = {"name": name, "pkgbase": record["pkgbase"],
-                           "version": record["version"]}
-    for record in incoming:
-        final[record["pkgname"]] = {"name": record["pkgname"],
-                                    "pkgbase": record["pkgbase"],
-                                    "version": record["version"]}
+    for name in sorted((set(previous_by_name) - set(remove_names))
+                       | set(incoming_by_name)):
+        if name in incoming_by_name:
+            candidates = incoming_by_name[name]
+        else:
+            candidates = [item for item in previous_by_name.get(name, [])
+                          if item["path"] not in delete_files]
+        chosen = None
+        for item in candidates:
+            if chosen is None:
+                chosen = item
+                continue
+            # Prefer a catalog arch, then the newest version, then
+            # x86_64 over any (the arch repo-add leaves in the db when
+            # both identities are published).
+            item_rank = (item["arch"] in catalog_arches(name),
+                         item["arch"] == "x86_64")
+            chosen_rank = (chosen["arch"] in catalog_arches(name),
+                           chosen["arch"] == "x86_64")
+            order = vercmp(item["version"], chosen["version"])
+            if (item_rank[0], order, item_rank[1]) > \
+                    (chosen_rank[0], 0, chosen_rank[1]):
+                chosen = item
+        if chosen is not None:
+            final[name] = {
+                "name": name,
+                "pkgbase": catalog["pkgnames"].get(name, chosen["pkgbase"]),
+                "version": chosen["version"]}
     status_set = {(entry.get("name"), entry.get("pkgbase"), entry.get("version"))
                   for entry in status_entries or []}
     final_set = {(item["name"], item["pkgbase"], item["version"])

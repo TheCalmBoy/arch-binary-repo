@@ -8,13 +8,31 @@ post_install() {
   echo "    The unit creates ~/.omniroute-rust (0700) on first start."
   echo "    Dashboard: http://127.0.0.1:20129 (password CHANGEME until"
   echo "    you change it in the dashboard; loopback-only by default)."
+  echo "    Inference requests require an API key: create one in the"
+  echo "    dashboard and send it as a Bearer token."
 }
 
 post_upgrade() {
-  echo "==> omniroute-rust upgraded. A running gateway keeps executing"
-  echo "    the old binary until restarted:"
+  # pacman calls post_upgrade for downgrades too ($1 new, $2 old);
+  # saying "upgraded" on a rollback is how operators miss that they
+  # just went backwards.
+  if [ "$(vercmp "$1" "$2" 2>/dev/null)" = "-1" ]; then
+    echo "==> omniroute-rust DOWNGRADED from $2 to $1."
+    echo "    Downgrade omniroute-rust-gui to the same version too;"
+    echo "    the GUI exact-pins its gateway build."
+    echo "    Data in ~/.omniroute-rust was written by the newer"
+    echo "    build and may not be readable by this one; if the"
+    echo "    gateway fails to start, restore a backup of that"
+    echo "    directory taken before the downgrade."
+  else
+    echo "==> omniroute-rust upgraded from $2 to $1."
+    echo "    Inference requests require an API key: create one in"
+    echo "    the dashboard and send it as a Bearer token."
+  fi
+  echo "    A running gateway keeps executing the old binary until"
+  echo "    restarted:"
   echo "      systemctl --user restart omniroute-rust"
-  echo "    Verify the new build with: omniroute --version"
+  echo "    Verify the installed build with: omniroute --version"
 }
 
 post_remove() {

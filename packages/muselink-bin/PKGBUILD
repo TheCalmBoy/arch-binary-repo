@@ -1,0 +1,34 @@
+# Maintainer: TheCalmBoy <89049917+TheCalmBoy@users.noreply.github.com>
+pkgname='muselink-bin'
+pkgver='0.7.3'
+pkgrel=1
+pkgdesc='Connect Muse to your PC: folder-scoped file access, sandboxed commands, tiered approval'
+arch=('x86_64')
+url='https://github.com/Aenvo/MuseLink'
+license=('MIT')
+depends=('gtk3' 'webkit2gtk-4.1' 'libayatana-appindicator' 'librsvg' 'gstreamer' 'gst-plugins-base' 'hicolor-icon-theme')
+optdepends=(
+  'bubblewrap: sandboxed command execution (falls back to Landlock)'
+  'tailscale: remote approval console over your tailnet'
+  'git: dispatch tasks to local coding agents in isolated worktrees'
+)
+provides=('muselink' 'muse-connector')
+conflicts=('muselink')
+source=(
+  "muselink-${pkgver}.deb::https://github.com/Aenvo/MuseLink/releases/download/v${pkgver}/MuseLink-${pkgver}-linux-x64.deb"
+  "LICENSE-${pkgver}::https://raw.githubusercontent.com/Aenvo/MuseLink/v${pkgver}/LICENSE"
+)
+# Pinned from the v0.7.3 release SHA256SUMS.txt;
+# check-upstream-releases refreshes the .deb sum on version bumps.
+sha256sums=('4483f239b88596650df6e2359447c7ace2137597739b0b70034f5ca8f4f71fa5'
+            'SKIP')
+noextract=("muselink-${pkgver}.deb")
+options=('!strip' '!debug')
+
+package() {
+  local member
+  for member in $(ar t "$srcdir/muselink-$pkgver.deb" | grep '^data\.tar'); do
+    ar p "$srcdir/muselink-$pkgver.deb" "$member" | bsdtar -xpf - -C "$pkgdir"
+  done
+  install -Dm644 "$srcdir/LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

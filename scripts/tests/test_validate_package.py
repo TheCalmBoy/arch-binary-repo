@@ -404,6 +404,35 @@ class DependencyResolutionGateTests(unittest.TestCase):
     def test_own_repo_dependency_is_exempt(self):
         self.run_verify(["omniroute-rust>=1.2.3"], resolvable=set())
 
+    def test_exact_pin_matching_sibling_recipe_is_exempt(self):
+        import subprocess as sp
+        from unittest import mock
+
+        def fake_run(args, **kwargs):
+            return sp.CompletedProcess(args, 1, "omniroute-rust=1.2.3-30\n", "")
+
+        with mock.patch.object(validate_package.subprocess, "run", fake_run):
+            validate_package.verify_dependencies(
+                ["omniroute-rust=1.2.3-30"],
+                own_versions={"omniroute-rust": "1.2.3-30"})
+
+    def test_exact_pin_mismatching_sibling_recipe_fails(self):
+        # A GUI pinning gateway -30 while the gateway recipe ships -31
+        # is an uninstallable pair; the own-repo exemption must not
+        # wave it through.
+        import subprocess as sp
+        from unittest import mock
+
+        def fake_run(args, **kwargs):
+            return sp.CompletedProcess(args, 1, "omniroute-rust=1.2.3-30\n", "")
+
+        with mock.patch.object(validate_package.subprocess, "run", fake_run):
+            with self.assertRaises(SystemExit) as ctx:
+                validate_package.verify_dependencies(
+                    ["omniroute-rust=1.2.3-30"],
+                    own_versions={"omniroute-rust": "1.2.3-31"})
+        self.assertIn("1.2.3-31", str(ctx.exception))
+
     def test_allowlisted_external_dependency_is_exempt(self):
         self.run_verify(["aria2-next-bin"], resolvable=set())
 

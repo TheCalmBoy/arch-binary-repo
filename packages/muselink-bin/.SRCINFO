@@ -1,0 +1,30 @@
+pkgbase = muselink-bin
+	pkgdesc = Connect Muse to your PC: folder-scoped file access, sandboxed commands, tiered approval
+	pkgver = 0.7.3
+	pkgrel = 1
+	url = https://github.com/Aenvo/MuseLink
+	arch = x86_64
+	license = MIT
+	depends = gtk3
+	depends = webkit2gtk-4.1
+	depends = libayatana-appindicator
+	depends = librsvg
+	depends = gstreamer
+	depends = gst-plugins-base
+	depends = hicolor-icon-theme
+	optdepends = bubblewrap: sandboxed command execution (falls back to Landlock)
+	optdepends = tailscale: remote approval console over your tailnet
+	optdepends = git: dispatch tasks to local coding agents in isolated worktrees
+	provides = muselink
+	provides = muse-connector
+	conflicts = muselink
+	noextract = muselink-0.7.3.deb
+	options = !strip
+	options = !debug
+	source = muselink-0.7.3.deb::https://github.com/Aenvo/MuseLink/releases/download/v0.7.3/MuseLink-0.7.3-linux-x64.deb
+	source = LICENSE-0.7.3::https://raw.githubusercontent.com/Aenvo/MuseLink/v0.7.3/LICENSE
+	sha256sums = 4483f239b88596650df6e2359447c7ace2137597739b0b70034f5ca8f4f71fa5
+	sha256sums = SKIP
+
+pkgname = muselink-bin
+
