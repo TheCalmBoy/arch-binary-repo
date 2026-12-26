@@ -1,9 +1,8 @@
 name: Build and publish Arch repository
 
-concurrency:
-  group: personal-arch-repository-publish
-  cancel-in-progress: false
-
+# No workflow-level concurrency: one shared group let a queued run be
+# cancelled silently by a newer one. Publishing serialises at job level;
+# branch builds run in parallel.
 on:
   push:
     branches: [main]
@@ -22,6 +21,18 @@ on:
         description: Rebuild every configured package
         type: boolean
         default: false
+      issue_number:
+        description: Package request issue to close once verified published
+        type: string
+        default: ''
+      pr_number:
+        description: Merged package PR to notify about publishing
+        type: string
+        default: ''
+      pkgbase:
+        description: Package that must appear in the live status
+        type: string
+        default: '' 
 
 permissions:
   contents: read
@@ -65,9 +76,10 @@ jobs:
         env:
           REPO_BASE_URL: ${{ vars.REPO_BASE_URL || format('https://github.com/{0}/releases/download/{1}', github.repository, vars.REPO_RELEASE_TAG || 'repository') }}
           FORCE_BUILD: ${{ inputs.force || false }}
+          PKGBASE: ${{ matrix.pkgbase }}
         run: |
           set +e
-          python scripts/should-build.py '${{ matrix.pkgbase }}' "$REPO_BASE_URL" "$FORCE_BUILD"
+          python scripts/should-build.py "$PKGBASE" "$REPO_BASE_URL" "$FORCE_BUILD"
           result=$?
           set -e
           if [ "$result" -eq 1 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0; fi
@@ -75,13 +87,17 @@ jobs:
           echo "skip=false" >> "$GITHUB_OUTPUT"
       - name: Record unchanged package
         if: steps.decision.outputs.skip == 'true'
-        run: mkdir -p artifacts/skipped && touch "artifacts/skipped/${{ matrix.pkgbase }}.txt"
+        env:
+          PKGBASE: ${{ matrix.pkgbase }}
+        run: mkdir -p artifacts/skipped && touch "artifacts/skipped/$PKGBASE.txt"
       - name: Build and validate package
         if: steps.decision.outputs.skip != 'true'
+        env:
+          PKGBASE: ${{ matrix.pkgbase }}
         run: |
           mkdir -p build-logs
           set -o pipefail
-          bash scripts/build-package.sh '${{ matrix.pkgbase }}' 2>&1 | tee "build-logs/${{ matrix.pkgbase }}.log"
+          bash scripts/build-package.sh "$PKGBASE" 2>&1 | tee "build-logs/$PKGBASE.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
@@ -100,6 +116,9 @@ jobs:
       (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-latest
     container: archlinux:base-devel
+    concurrency:
+      group: personal-arch-repository-publish
+      cancel-in-progress: false
     permissions:
       contents: write
     outputs:
@@ -231,52 +250,215 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' &&
       needs.build.result == 'success' &&
-      startsWith(github.ref_name, 'package-intake/')
+      (startsWith(github.ref_name, 'package-intake/issue-') ||
+       github.ref_name == 'automation/aur-recipe-updates' ||
+       startsWith(github.ref_name, 'automation/upstream-recipe-repair-'))
     runs-on: ubuntu-latest
+    concurrency:
+      group: auto-merge-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       actions: write
-      contents: write
+      contents: read
+      issues: write
       pull-requests: write
     steps:
-      - name: Merge the exact built commit when only recipes changed
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Merge the exact built commit when the gate passes
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.ref_name }}
           BUILT_SHA: ${{ github.sha }}
           REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          set -euo pipefail
-          # Autonomous merge, bound to what was actually built: the PR head
-          # must still be the built SHA, the author must be the intake bot,
-          # and only packages/ may change. Any mismatch holds the PR
-          # unmerged (no human review step is introduced).
-          number=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open --json number --jq '.[0].number')
-          if [[ -z "$number" ]]; then echo "no open pull request for $BRANCH"; exit 0; fi
-          pr=$(gh pr view "$number" --repo "$REPO" --json author,headRefOid,labels,files)
-          author=$(printf '%s' "$pr" | jq -r '.author.login')
-          head_sha=$(printf '%s' "$pr" | jq -r '.headRefOid')
-          case "$author" in
-            'github-actions[bot]'|'app/github-actions') ;;
-            *) echo "::notice::#$number author $author is not the intake bot; not auto-merging"; exit 0 ;;
-          esac
-          if [[ "$head_sha" != "$BUILT_SHA" ]]; then
-            echo "::notice::#$number head $head_sha is not the built commit $BUILT_SHA; not auto-merging"
+          set -uo pipefail
+          # Autonomous merge, bound to what was actually built. The gate
+          # script checks bot author, main base, same repository, exact
+          # built head, no-auto-merge label, packages/-only, and a diff
+          # denylist (install scriptlets, provides/conflicts/replaces/
+          # backup, new source hosts). Every hold comments its reason on
+          # the PR and, for intake, the request issue: never silence.
+          issue_number=""
+          if [[ "$BRANCH" =~ ^package-intake/issue-([0-9]+)$ ]]; then
+            issue_number="${BASH_REMATCH[1]}"
+          fi
+          number=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open \
+            --json number,baseRefName --jq '[.[] | select(.baseRefName == "main")][0].number // empty')
+          if [[ -z "$number" ]]; then
+            echo "::notice::no open pull request for $BRANCH"
+            if [[ -n "$issue_number" ]]; then
+              gh issue comment "$issue_number" --repo "$REPO" \
+                --body "The candidate branch build passed but no open pull request exists for \`$BRANCH\`, so nothing was merged. To retry, remove and re-add the \`add-package\` label. Run: $RUN_URL" || true
+            fi
             exit 0
           fi
-          labels=$(printf '%s' "$pr" | jq -r '[.labels[].name]|join(",")')
-          case ",$labels," in
-            *,no-auto-merge,*) echo "::notice::#$number is held by the no-auto-merge label"; exit 0 ;;
-          esac
-          files=$(printf '%s' "$pr" | jq -r '.files[].path')
-          outside=$(printf '%s\n' "$files" | grep -vE '^packages/' || true)
-          if [[ -n "$outside" ]]; then
-            echo "::notice::#$number touches files outside packages/; not auto-merging"
-            printf '%s\n' "$outside"
+          PR_NUMBER="$number" python3 scripts/auto-merge-gate.py > "$RUNNER_TEMP/decision.json"
+          merge=$(jq -r '.merge' "$RUNNER_TEMP/decision.json")
+          pkgbase=$(jq -r '.pkgbase' "$RUNNER_TEMP/decision.json")
+          if [[ "$merge" != "true" ]]; then
+            reasons=$(jq -r '.reasons | join("; ")' "$RUNNER_TEMP/decision.json")
+            echo "::notice::#$number held: $reasons"
+            gh pr comment "$number" --repo "$REPO" \
+              --body "Not auto-merging: $reasons. The branch build passed for the exact head; this hold is the deterministic gate, and the PR stays open for a human decision. Run: $RUN_URL" || true
+            if [[ -n "$issue_number" ]]; then
+              gh issue comment "$issue_number" --repo "$REPO" \
+                --body "The candidate pull request #$number was not auto-merged: $reasons. It stays open for a human decision. Run: $RUN_URL" || true
+            fi
             exit 0
           fi
-          if [[ -z "$files" ]]; then echo "::notice::#$number changes nothing"; exit 0; fi
           echo "branch build passed for #$number at $BUILT_SHA; merging that exact commit"
-          printf '%s\n' "$files"
-          gh pr merge "$number" --repo "$REPO" --squash --delete-branch --match-head-commit "$BUILT_SHA"
-          gh workflow run build-publish.yml --repo "$REPO" --ref main
-          gh pr comment "$number" --repo "$REPO" --body "Merged automatically: the branch build passed for the exact merged commit, the author is the intake bot, and the change is confined to \`packages/\`. Deterministic gates decide; no human review. The publish job on \`main\` builds and signs the package."
+          if ! gh pr merge "$number" --repo "$REPO" --squash --delete-branch --match-head-commit "$BUILT_SHA"; then
+            gh pr comment "$number" --repo "$REPO" \
+              --body "Auto-merge failed at the merge step for the exact built commit. Run: $RUN_URL" || true
+            if [[ -n "$issue_number" ]]; then
+              gh issue comment "$issue_number" --repo "$REPO" \
+                --body "Auto-merge of candidate pull request #$number failed at the merge step. Run: $RUN_URL" || true
+            fi
+            exit 1
+          fi
+          gh pr comment "$number" --repo "$REPO" \
+            --body "Merged automatically: the branch build passed for the exact merged commit, the author is the automation bot, and the change is confined to \`packages/\` with no held diff patterns. Deterministic gates decide; no human review. Publishing on \`main\` now; a follow-up comment will confirm the live result." || true
+          if [[ -n "$issue_number" ]]; then
+            gh issue comment "$issue_number" --repo "$REPO" \
+              --body "Candidate pull request #$number merged. Publishing \`$pkgbase\` on \`main\` now; this issue closes once the package is verified in the live repository." || true
+          fi
+          if ! gh workflow run build-publish.yml --repo "$REPO" --ref main \
+              -f force=false -f issue_number="$issue_number" \
+              -f pr_number="$number" -f pkgbase="$pkgbase"; then
+            echo "::error::merged #$number but could not start the publish run"
+            gh pr comment "$number" --repo "$REPO" \
+              --body "Merged, but the publish run could not be started. Recovery: run the Build and publish workflow on main manually. Run: $RUN_URL" || true
+            if [[ -n "$issue_number" ]]; then
+              gh issue comment "$issue_number" --repo "$REPO" \
+                --body "Candidate pull request #$number merged, but the publish run could not be started. Recovery: run the Build and publish workflow on main manually; the daily sweep will close this issue once \`$pkgbase\` is verified published. Run: $RUN_URL" || true
+            fi
+            exit 1
+          fi
+
+  notify-branch-build:
+    # A red or skipped branch build must reach the requester, not just the
+    # Actions tab. Auto-merge only runs on build success, so without this
+    # job its absence was silence.
+    needs: [catalog, build]
+    if: >-
+      always() && github.event_name == 'workflow_dispatch' &&
+      (startsWith(github.ref_name, 'package-intake/issue-') ||
+       github.ref_name == 'automation/aur-recipe-updates' ||
+       startsWith(github.ref_name, 'automation/upstream-recipe-repair-')) &&
+      (needs.catalog.result == 'failure' || needs.build.result == 'failure' ||
+       needs.build.result == 'skipped')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Comment the branch build outcome
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          CATALOG_RESULT: ${{ needs.catalog.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [[ "$BUILD_RESULT" == "skipped" && "$CATALOG_RESULT" != "failure" ]]; then
+            outcome="the branch build found nothing that needs building, so the candidate was not merged"
+          else
+            outcome="the branch build failed (catalog: $CATALOG_RESULT, build: $BUILD_RESULT), so the candidate was not merged"
+          fi
+          number=$(gh pr list --repo "$REPO" --head "$BRANCH" --state open \
+            --json number --jq '.[0].number // empty')
+          if [[ -n "$number" ]]; then
+            gh pr comment "$number" --repo "$REPO" \
+              --body "Not merged: $outcome. Run: $RUN_URL" || true
+          fi
+          if [[ "$BRANCH" =~ ^package-intake/issue-([0-9]+)$ ]]; then
+            issue_number="${BASH_REMATCH[1]}"
+            gh issue comment "$issue_number" --repo "$REPO" \
+              --body "Package request not done: $outcome. To retry, remove and re-add the \`add-package\` label. Run: $RUN_URL" || true
+            gh label create build-failure --repo "$REPO" \
+              --description "A package build failed in a way the repair catalogue does not cover" \
+              --color B60205 >/dev/null 2>&1 || true
+            gh issue edit "$issue_number" --repo "$REPO" \
+              --add-label build-failure --remove-label add-package >/dev/null 2>&1 || true
+          fi
+          exit 1
+
+  verify-and-close:
+    # Closing is driven by verification against the live published status,
+    # not by which of the push/dispatch runs happened to publish. A
+    # skipped publish with the package already live still closes; an
+    # absent package after a terminal failure comments and stays open.
+    needs: [catalog, build, publish]
+    if: >-
+      always() && github.ref == 'refs/heads/main' &&
+      (inputs.issue_number != '' || inputs.pr_number != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify live, then close or explain
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          PR_NUMBER: ${{ inputs.pr_number }}
+          PKGBASE: ${{ inputs.pkgbase }}
+          CATALOG_RESULT: ${{ needs.catalog.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+          REPO_BASE_URL: ${{ vars.REPO_BASE_URL || format('https://github.com/{0}/releases/download/{1}', github.repository, vars.REPO_RELEASE_TAG || 'repository') }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          comment_all() {
+            if [[ -n "$ISSUE_NUMBER" ]]; then
+              gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "$1" || true
+            fi
+            if [[ -n "$PR_NUMBER" ]]; then
+              gh pr comment "$PR_NUMBER" --repo "$REPO" --body "$1" || true
+            fi
+          }
+          if [[ -n "$ISSUE_NUMBER" && ! "$ISSUE_NUMBER" =~ ^[0-9]+$ ]] || \
+             [[ -n "$PR_NUMBER" && ! "$PR_NUMBER" =~ ^[0-9]+$ ]] || \
+             [[ ! "$PKGBASE" =~ ^[A-Za-z0-9][A-Za-z0-9@._+-]*$ ]]; then
+            comment_all "Publish verification could not run: the issue/PR/package inputs were not valid. Run: $RUN_URL"
+            exit 1
+          fi
+          failed=false
+          for result in "$CATALOG_RESULT" "$BUILD_RESULT" "$PUBLISH_RESULT"; do
+            if [[ "$result" == "failure" || "$result" == "cancelled" ]]; then failed=true; fi
+          done
+          version=""
+          attempts=1
+          if [[ "$failed" != "true" ]]; then attempts=20; fi
+          for attempt in $(seq 1 "$attempts"); do
+            if version=$(python3 scripts/verify-published.py "$PKGBASE" 2>/dev/null); then
+              break
+            fi
+            version=""
+            if [[ $attempt -lt $attempts ]]; then sleep 30; fi
+          done
+          if [[ -n "$version" ]]; then
+            comment_all "\`$PKGBASE\` $version is verified in the live published repository. Install it with \`sudo pacman -Syu $PKGBASE\`. Run: $RUN_URL"
+            if [[ -n "$ISSUE_NUMBER" ]]; then
+              gh issue edit "$ISSUE_NUMBER" --repo "$REPO" \
+                --remove-label add-package --remove-label build-failure >/dev/null 2>&1 || true
+              gh issue close "$ISSUE_NUMBER" --repo "$REPO" --reason completed || true
+            fi
+            exit 0
+          fi
+          if [[ "$failed" == "true" ]]; then
+            comment_all "Publishing \`$PKGBASE\` failed (catalog: $CATALOG_RESULT, build: $BUILD_RESULT, publish: $PUBLISH_RESULT) and it is not in the live repository. The request stays open. Run: $RUN_URL"
+          else
+            comment_all "\`$PKGBASE\` is not in the live published status yet after this run (catalog: $CATALOG_RESULT, build: $BUILD_RESULT, publish: $PUBLISH_RESULT). The request stays open; the daily reconciliation sweep closes it once verified published. Run: $RUN_URL"
+          fi
+          exit 1

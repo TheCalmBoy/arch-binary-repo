@@ -25,6 +25,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: write
 
   check-upstream-releases:
     needs: update-aur
@@ -35,3 +36,22 @@ jobs:
       contents: write
       pull-requests: write
       actions: write
+
+  reconcile-package-issues:
+    # Backstop for the fast path: a cancelled run cannot comment and a
+    # lost dispatch cannot close its issue, so sweep open requests daily
+    # and close the ones verified in the live published status.
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Close done package requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          REPO_BASE_URL: ${{ vars.REPO_BASE_URL || format('https://github.com/{0}/releases/download/{1}', github.repository, vars.REPO_RELEASE_TAG || 'repository') }}
+        run: python3 scripts/reconcile-package-issues.py
