@@ -50,12 +50,15 @@ sudo pacman -Syu <package>
 
 ## Request a package
 
-Open **Issues → Add a package** (the `add-package` label starts intake).
-
-| Source | What to fill in | Name it produces |
-| --- | --- | --- |
-| AUR | the AUR package name | keeps the AUR name |
-| GitHub release | `owner/repo` and the exact asset filename | `-bin` only for an upstream-binary repack |
+Open **Issues → Add a package** and give just the package name. The
+pipeline resolves the source itself (AUR recipe or GitHub release; a
+`-bin` suffix is added only for upstream-binary repacks) and comments on
+the issue at every step: started with the resolved source, candidate pull
+request, published, or failed with the reason and how to retry. The
+optional form fields are hints that override the automatic choice. A bare
+name as an issue title/body also works once a collaborator adds the
+`add-package` label. The issue closes automatically once the package is
+verified in the live published repository.
 
 The pipeline collects evidence and generates the recipe deterministically;
 the AI router is consulted only when the evidence is ambiguous. It builds in

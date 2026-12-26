@@ -56,6 +56,13 @@ class SignatureTests(unittest.TestCase):
         self.assertEqual((kind, value), ("makedepends", "python-setuptools"))
         self.assertIn("--no-isolation", explanation)
 
+    def test_missing_uuid_extensions_ignores_the_benchmark_test(self):
+        log = ("ModuleNotFoundError: No module named 'uuid_extensions'\n"
+               "==> ERROR: A failure occurred in check().\n")
+        kind, value, explanation = repair_module.matched_repair(log)
+        self.assertEqual((kind, value), ("pytest-ignore", "test_benchmarks.py"))
+        self.assertIn("uuid_extensions", explanation)
+
     def test_compiler_lto_crash_is_recognised(self):
         kind, value, _ = repair_module.matched_repair("lto1: fatal error: internal error")
         self.assertEqual((kind, value), ("option", "!lto"))

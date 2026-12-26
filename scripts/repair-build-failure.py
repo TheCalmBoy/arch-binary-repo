@@ -13,6 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rationale as why  # noqa: E402
+import recipe_edits  # noqa: E402
 import repairs  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +32,13 @@ REPAIRS = (
         "!lto",
         "the toolchain cannot link objects built with LTO (Go cgo rejects "
         ".gnu.debuglto_ sections); this package must build without LTO",
+    ),
+    (
+        ("No module named 'uuid_extensions'",),
+        "pytest-ignore",
+        "test_benchmarks.py",
+        "the benchmark test imports uuid_extensions, which no Arch or AUR "
+        "package provides; ignoring that one file keeps the real tests running",
     ),
     (
         ("Backend 'setuptools.build_meta' is not available", "No module named 'setuptools'"),
@@ -64,7 +72,7 @@ def matched_repair(build_log):
 
 def record_rationale(pkgbase, kind, value, explanation):
     """Note the automatic edit next to the recipe, best effort."""
-    label = "makedepends" if kind == "makedepends" else "options"
+    label = {"makedepends": "makedepends", "pytest-ignore": "check() pytest ignore"}.get(kind, "options")
     recorded = {
         "intent": f"The build failed and the log matched a documented signature, so the recipe was edited: {explanation}.",
         "decisions": [{
@@ -109,6 +117,9 @@ def repair(pkgbase, build_log):
         if kind == "option":
             pkgbuild, changed_build = add_build_option(pkgbuild, value)
             srcinfo, changed_srcinfo = add_srcinfo_option(srcinfo, value)
+        elif kind == "pytest-ignore":
+            pkgbuild, changed_build = recipe_edits.add_pytest_ignore(pkgbuild, value)
+            changed_srcinfo = False
         else:
             pkgbuild, changed_build = add_makedepend(pkgbuild, value)
             srcinfo, changed_srcinfo = add_srcinfo_makedepend(srcinfo, value)

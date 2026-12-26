@@ -2,54 +2,94 @@ name: Add package from issue
 
 on:
   issues:
-    # Only the add-package label starts intake (the issue form applies it;
-    # a collaborator can label a bare-name issue to start it). Every other
-    # issue is ignored entirely: no tautology, no refusal comment spam.
+    # A request starts intake when it carries the add-package label (the
+    # form applies it; a collaborator can label a bare-name issue), or when
+    # it is form-shaped on opened/reopened even if the label is missing --
+    # a missing label once made every job skip silently with no comment.
+    # Every other issue is ignored entirely.
     types: [opened, reopened, labeled]
 
 permissions:
   contents: read
-  issues: write
 
+# Per issue, so a burst of requests (or a stranger flooding form-shaped
+# issues) cannot displace a pending legitimate run into silent cancellation.
 concurrency:
-  group: package-intake
+  group: package-intake-${{ github.event.issue.number }}
   cancel-in-progress: false
 
 jobs:
   authorize:
-    # A request is either the form, or a bare name as the title / first body
-    # line -- but only once it carries the add-package label.
     if: >-
-      contains(github.event.issue.labels.*.name, 'add-package') &&
-      (github.event.action != 'labeled' || github.event.label.name == 'add-package')
+      (github.event.action == 'labeled' && github.event.label.name == 'add-package') ||
+      ((github.event.action == 'opened' || github.event.action == 'reopened') &&
+       (contains(github.event.issue.labels.*.name, 'add-package') ||
+        startsWith(github.event.issue.title, 'Add package:') ||
+        contains(format('{0}', github.event.issue.body), '### Package name')))
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       allowed: ${{ steps.permission.outputs.allowed }}
+      error: ${{ steps.fields.outputs.error }}
       pkgbase: ${{ steps.fields.outputs.pkgbase }}
       source_type: ${{ steps.fields.outputs.source_type }}
       aur_name: ${{ steps.fields.outputs.aur_name }}
       resolved_repo: ${{ steps.fields.outputs.resolved_repo }}
       resolved_asset: ${{ steps.fields.outputs.resolved_asset }}
       resolution_reason: ${{ steps.fields.outputs.resolution_reason }}
+      existing: ${{ steps.fields.outputs.existing }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - id: fields
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/package-intake.py fields
+      # Permission first, before checkout or any resolver work on untrusted
+      # input. On labeled/reopened the actor is the sender (a collaborator
+      # labelling someone else's request starts it); on opened, the author.
       - id: permission
         env:
           GH_TOKEN: ${{ github.token }}
-          ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+          ACTION: ${{ github.event.action }}
+          AUTHOR: ${{ github.event.issue.user.login }}
+          SENDER: ${{ github.event.sender.login }}
         run: |
-          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ISSUE_AUTHOR/permission" --jq '.permission' 2>/dev/null || true)
-          case "$permission" in admin|maintain|write) echo 'allowed=true' >> "$GITHUB_OUTPUT" ;; *) echo 'allowed=false' >> "$GITHUB_OUTPUT" ;; esac
+          actor="$AUTHOR"
+          if [[ "$ACTION" != "opened" ]]; then actor="$SENDER"; fi
+          allowed=error
+          for attempt in 1 2; do
+            if permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$actor/permission" --jq '.permission' 2>"$RUNNER_TEMP/permission.err"); then
+              case "$permission" in
+                admin|maintain|write) allowed=true ;;
+                *) allowed=false ;;
+              esac
+              break
+            fi
+            if grep -q 'HTTP 404' "$RUNNER_TEMP/permission.err"; then
+              allowed=false
+              break
+            fi
+            sleep 5
+          done
+          echo "allowed=$allowed" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: steps.permission.outputs.allowed == 'true'
+        with:
+          persist-credentials: false
+      - id: fields
+        if: steps.permission.outputs.allowed == 'true'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          python3 scripts/package-intake.py fields 2>"$RUNNER_TEMP/fields.err"
+          status=$?
+          set -e
+          if [[ $status -ne 0 ]]; then
+            reason=$(tail -1 "$RUNNER_TEMP/fields.err" | tr -d '\r' | cut -c1-300)
+            echo "error=${reason:-package request could not be resolved}" >> "$GITHUB_OUTPUT"
+          fi
 
   reject-untrusted:
     needs: authorize
-    if: needs.authorize.result == 'success' && needs.authorize.outputs.allowed != 'true'
+    if: needs.authorize.outputs.allowed == 'false'
     runs-on: ubuntu-latest
     permissions:
       issues: write
@@ -58,13 +98,78 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" \
-            --body 'Automation was not started: package intake is limited to repository collaborators with write, maintain, or admin access.'
+            --body "Package intake did not start: it is limited to repository collaborators with write, maintain, or admin access. A collaborator can start this request by adding the \`add-package\` label. Run: $RUN_URL"
+
+  notify-authorize-failure:
+    # The comment job for every authorize outcome that is not a start:
+    # permission could not be verified, or the request could not be
+    # resolved. Without this job those paths skip silently.
+    needs: authorize
+    if: >-
+      always() && needs.authorize.result == 'success' &&
+      (needs.authorize.outputs.allowed == 'error' || needs.authorize.outputs.error != '')
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Comment the failure and how to retry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ALLOWED: ${{ needs.authorize.outputs.allowed }}
+          ERROR: ${{ needs.authorize.outputs.error }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [[ "$ALLOWED" == "error" ]]; then
+            reason="GitHub would not confirm the requester's repository permission, so intake did not start."
+          else
+            reason="Package intake could not start: $ERROR"
+          fi
+          gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" \
+            --body "$reason"$'\n\n'"To retry, remove and re-add the \`add-package\` label (editing the issue does not retrigger intake). Run: $RUN_URL"
+          gh issue edit "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label add-package >/dev/null 2>&1 || true
+          exit 1
+
+  already-in-repo:
+    needs: authorize
+    if: >-
+      needs.authorize.outputs.allowed == 'true' &&
+      needs.authorize.outputs.error == '' &&
+      needs.authorize.outputs.existing == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Comment, and close when already published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
+          REPO_BASE_URL: ${{ vars.REPO_BASE_URL || format('https://github.com/{0}/releases/download/{1}', github.repository, vars.REPO_RELEASE_TAG || 'repository') }}
+        run: |
+          if version=$(python3 scripts/verify-published.py "$PKGBASE"); then
+            gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" \
+              --body "\`$PKGBASE\` $version is already published in the live repository, so this request is done. Install it with \`sudo pacman -Syu $PKGBASE\`."
+            gh issue edit "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label add-package --remove-label build-failure >/dev/null 2>&1 || true
+            gh issue close "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --reason completed
+          else
+            gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" \
+              --body "A recipe for \`$PKGBASE\` already exists in this repository but it is not in the live published status yet. This issue stays open and will be closed automatically once the package is verified published."
+          fi
 
   intake:
     needs: authorize
-    if: needs.authorize.result == 'success' && needs.authorize.outputs.allowed == 'true'
+    if: >-
+      needs.authorize.outputs.allowed == 'true' &&
+      needs.authorize.outputs.error == '' &&
+      needs.authorize.outputs.existing != 'true'
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -75,6 +180,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Announce the resolved source on the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
+          SOURCE_TYPE: ${{ needs.authorize.outputs.source_type }}
+          AUR_NAME: ${{ needs.authorize.outputs.aur_name }}
+          RESOLVED_REPO: ${{ needs.authorize.outputs.resolved_repo }}
+          RESOLVED_ASSET: ${{ needs.authorize.outputs.resolved_asset }}
+          RESOLUTION_REASON: ${{ needs.authorize.outputs.resolution_reason }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [[ "$SOURCE_TYPE" == "aur" ]]; then
+            source="AUR recipe \`$AUR_NAME\`"
+          else
+            source="GitHub release \`$RESOLVED_REPO\` asset \`$RESOLVED_ASSET\`"
+          fi
+          body="Package intake started for \`$PKGBASE\` from $source."
+          if [[ -n "$RESOLUTION_REASON" ]]; then body+=$'\n\n'"Why: $RESOLUTION_REASON"; fi
+          body+=$'\n\n'"If that source is wrong, close this issue now; otherwise the next comment will link the candidate pull request. Run: $RUN_URL"
+          gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$body"
       - name: Import AUR recipe snapshot
         if: needs.authorize.outputs.source_type == 'aur'
         env:
@@ -95,9 +221,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           INTAKE_EVIDENCE_PATH: ${{ runner.temp }}/package-intake-evidence.json
+          INTAKE_PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
+          INTAKE_SOURCE_TYPE: ${{ needs.authorize.outputs.source_type }}
+          INTAKE_AUR_NAME: ${{ needs.authorize.outputs.aur_name }}
+          INTAKE_REPO: ${{ needs.authorize.outputs.resolved_repo }}
+          INTAKE_ASSET: ${{ needs.authorize.outputs.resolved_asset }}
         run: python3 scripts/package-intake.py prepare-github
       - name: Snapshot the deterministic recipe
-        run: cp -a "packages/${{ needs.authorize.outputs.pkgbase }}" "${{ runner.temp }}/deterministic-recipe"
+        env:
+          PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
+        run: cp -a "packages/$PKGBASE" "$RUNNER_TEMP/deterministic-recipe"
       - name: Review AUR recipe with AI
         if: needs.authorize.outputs.source_type == 'aur'
         continue-on-error: true
@@ -233,12 +366,15 @@ jobs:
           BODY_PATH: ${{ runner.temp }}/package-pr-body.md
         run: |
           python3 - <<'PY'
-          import os, pathlib
-          body = [f"Automated package candidate from issue #{os.environ['ISSUE_NUMBER']}.", "",
+          import importlib.util, os, pathlib, sys
+          spec = importlib.util.spec_from_file_location("package_intake", "scripts/package-intake.py")
+          intake = importlib.util.module_from_spec(spec); sys.modules[spec.name] = intake; spec.loader.exec_module(intake)
+          clean = intake.sanitize_for_github
+          body = [f"Automated package candidate for package request #{os.environ['ISSUE_NUMBER']}. The request issue closes automatically once the package is verified published, not when this PR merges.", "",
                   "Autonomous pipeline: no human review. Deterministic gates decide (verified source URL/checksum, diff classifier rejecting .install/install=/replaces/provides/conflicts/backup changes, extra sources, network fetches and setuid modes, secretless makepkg build, package validation); the LLM is a fallback for ambiguous evidence only and its patch is re-classified before use. Naming rule: the -bin suffix is only for upstream-binary repacks; source builds use the plain name without -bin. The build does not install or run the packaged application."]
           if os.environ['SOURCE_TYPE'] == 'aur':
               report = pathlib.Path(os.environ['REVIEW_PATH'])
-              body += ["", report.read_text() if report.exists() else "AI recipe review was not produced; deterministic gates decide and the imported recipe is used unchanged."]
+              body += ["", clean(report.read_text()) if report.exists() else "AI recipe review was not produced; deterministic gates decide and the imported recipe is used unchanged."]
           else:
               body += ["", "The recipe was generated deterministically from verified release evidence. A recipe review does not audit the application's source code."]
           evidence_path = pathlib.Path(os.environ['EVIDENCE_PATH'])
@@ -262,7 +398,7 @@ jobs:
                   body += ["", "## Evidence and omissions", ""] + ["- " + item for item in omitted]
           note = pathlib.Path(os.environ['NOTE_PATH'])
           if note.is_file() and note.read_text().strip():
-              body += ["", "## Intake notes", "", note.read_text().strip()]
+              body += ["", "## Intake notes", "", clean(note.read_text().strip())]
           pathlib.Path(os.environ['BODY_PATH']).write_text("\n".join(body) + "\n")
           PY
       - name: Open package candidate PR
@@ -276,47 +412,56 @@ jobs:
           commit-message: 'feat: add package ${{ needs.authorize.outputs.pkgbase }}'
           body-path: ${{ runner.temp }}/package-pr-body.md
       - name: Start the branch build check
+        id: dispatch
         if: steps.pr.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
-          CHECK_URL_PATH: ${{ runner.temp }}/build-check-url.txt
+          PR_NUMBER: ${{ steps.pr.outputs.pull-request-number }}
+          PR_URL: ${{ steps.pr.outputs.pull-request-url }}
+          PR_OPERATION: ${{ steps.pr.outputs.pull-request-operation }}
         run: |
           set -uo pipefail
+          if [[ -z "$PR_NUMBER" ]]; then
+            echo "::error::create-pull-request produced no pull request (operation: ${PR_OPERATION:-none})"
+            echo "dispatch_error=no pull request was created for the candidate recipe" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
           branch="package-intake/issue-$ISSUE_NUMBER"
           if ! gh workflow run build-publish.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"; then
-            echo '::warning::could not start the branch build check; run build-publish.yml manually for this branch'
-            exit 0
+            echo "::error::could not start the branch build check for $branch"
+            echo "dispatch_error=the branch build check could not be started for $branch" >> "$GITHUB_OUTPUT"
+            exit 1
           fi
-          sleep 20
-          gh run list --repo "$GITHUB_REPOSITORY" --workflow build-publish.yml --branch "$branch" \
-            --event workflow_dispatch --limit 1 --json url --jq '.[0].url' > "$CHECK_URL_PATH" || true
+          echo "branch build check started for $branch ($PR_URL)"
       - name: Report candidate status
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_NUMBER: ${{ github.event.issue.number }}
+          PKGBASE: ${{ needs.authorize.outputs.pkgbase }}
           JOB_STATUS: ${{ job.status }}
+          PR_URL: ${{ steps.pr.outputs.pull-request-url }}
+          DISPATCH_ERROR: ${{ steps.dispatch.outputs.dispatch_error }}
           DIAGNOSTICS_PATH: ${{ runner.temp }}/router-diagnostics.txt
-          CHECK_URL_PATH: ${{ runner.temp }}/build-check-url.txt
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          comment="Package intake job finished with status: $JOB_STATUS. Check this workflow run and the linked pull request for details."
+          if [[ "$JOB_STATUS" == "success" ]]; then
+            comment="Candidate pull request opened for \`$PKGBASE\`: $PR_URL"$'\n\n'"Its branch build is running; on success it merges automatically, publishes, and this issue closes once the package is verified in the live repository. Run: $RUN_URL"
+          else
+            comment="Package intake failed for \`$PKGBASE\`."
+            if [[ -n "$DISPATCH_ERROR" ]]; then comment+=" $DISPATCH_ERROR."; fi
+            if [[ -n "$PR_URL" ]]; then comment+=$'\n\n'"Candidate pull request: $PR_URL"; fi
+            comment+=$'\n\n'"To retry, remove and re-add the \`add-package\` label (editing the issue does not retrigger intake). Run: $RUN_URL"
+          fi
           if [[ -s "$DIAGNOSTICS_PATH" ]]; then
             comment+=$'\n\n'
             comment+="AI router: $(<"$DIAGNOSTICS_PATH")"
-          fi
-          if [[ -s "$CHECK_URL_PATH" ]]; then
-            comment+=$'\n\n'
-            comment+="Branch build check: $(<"$CHECK_URL_PATH")"
-          fi
-          if [[ "$JOB_STATUS" == "failure" ]]; then
-            # A failure that no repair matched is a work item, not a silent red X.
-            comment+=$'\n\nThis run hit a failure the pipeline does not know how to repair. Label added so it shows up in `is:issue label:build-failure`.'
           fi
           gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$comment"
           if [[ "$JOB_STATUS" == "failure" ]]; then
             gh label create build-failure --repo "$GITHUB_REPOSITORY" \
               --description "A package build failed in a way the repair catalogue does not cover" \
               --color B60205 >/dev/null 2>&1 || true
-            gh issue edit "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --add-label build-failure >/dev/null 2>&1 || true
+            gh issue edit "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --add-label build-failure --remove-label add-package >/dev/null 2>&1 || true
           fi

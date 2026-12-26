@@ -9,16 +9,34 @@ def read(relative):
 
 
 class IntakeLabelGateTests(unittest.TestCase):
-    def test_only_the_add_package_label_starts_intake(self):
+    def test_label_or_form_shape_starts_intake(self):
         workflow = read(".github/workflows/package-intake.yml")
         self.assertIn("types: [opened, reopened, labeled]", workflow)
-        self.assertIn("contains(github.event.issue.labels.*.name, 'add-package')", workflow)
         self.assertIn("github.event.label.name == 'add-package'", workflow)
-        # The old tautology that fired on every issue is gone.
+        # Form-shaped issues start even if the label is missing: a missing
+        # add-package label once skipped every job with no comment at all.
+        self.assertIn("startsWith(github.event.issue.title, 'Add package:')", workflow)
+        self.assertIn("'### Package name'", workflow)
         self.assertNotIn("github.event.issue.title != ''", workflow)
 
-    def test_template_applies_the_label(self):
-        self.assertIn("labels: [add-package]", read(".github/ISSUE_TEMPLATE/add-package.yml"))
+    def test_permission_is_checked_before_checkout_or_resolution(self):
+        workflow = read(".github/workflows/package-intake.yml")
+        authorize = workflow[workflow.index("  authorize:"):workflow.index("  reject-untrusted:")]
+        self.assertLess(authorize.index("id: permission"), authorize.index("actions/checkout"))
+        self.assertIn("steps.permission.outputs.allowed == 'true'", authorize)
+
+    def test_every_authorize_failure_comments_on_the_issue(self):
+        workflow = read(".github/workflows/package-intake.yml")
+        self.assertIn("notify-authorize-failure:", workflow)
+        self.assertIn("already-in-repo:", workflow)
+        self.assertIn("group: package-intake-${{ github.event.issue.number }}", workflow)
+
+    def test_template_applies_the_label_and_only_requires_a_name(self):
+        template = read(".github/ISSUE_TEMPLATE/add-package.yml")
+        self.assertIn("labels: [add-package]", template)
+        self.assertIn("- Figure it out", template)
+        # Exactly one required field: the package name.
+        self.assertEqual(template.count("required: true"), 1)
 
     def test_llm_is_fallback_only_via_deterministic_payload_command(self):
         workflow = read(".github/workflows/package-intake.yml")

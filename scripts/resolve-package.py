@@ -37,7 +37,7 @@ def normalise(name):
 
 def _get(url, accept="application/vnd.github+json", token=None):
     headers = {"Accept": accept, "User-Agent": "arch-binary-repo-intake/1"}
-    if token and "api.github.com" in url:
+    if token and urllib.parse.urlparse(url).hostname == "api.github.com":
         headers["Authorization"] = f"Bearer {token}"
     request = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(request, timeout=30) as response:
@@ -52,7 +52,8 @@ def aur_candidates(name, token=None):
     except (urllib.error.URLError, ValueError, TimeoutError):
         return found
     results = sorted(payload.get("results") or [],
-                     key=lambda item: (-(item.get("NumVotes") or 0), item.get("Name") or ""))
+                     key=lambda item: (item.get("Name") != name,
+                                       -(item.get("NumVotes") or 0), item.get("Name") or ""))
     for item in results[:4]:
         pkgbase = item.get("Name")
         if not pkgbase:
@@ -73,13 +74,28 @@ def aur_candidates(name, token=None):
     return found
 
 
+def candidate_for_repo(full_name, token=None):
+    """Best x86_64 Linux artifact from one named GitHub repository."""
+    return _candidate_from_repos([{"full_name": full_name, "stargazers_count": 0}], token)
+
+
 def github_candidate(name, token=None):
-    """Best x86_64 Linux artifact from the most relevant GitHub repository."""
+    """Best x86_64 Linux artifact from the most relevant GitHub repository.
+
+    An exact normalised repository-name match beats a more-starred
+    lookalike: a bare name request must not silently build a typosquat.
+    """
     try:
         search = json.loads(_get(GITHUB_SEARCH.format(name=urllib.parse.quote(name)), token=token))
     except (urllib.error.URLError, ValueError, TimeoutError):
         return None
-    for repo in (search.get("items") or [])[:3]:
+    items = sorted(search.get("items") or [],
+                   key=lambda repo: normalise(str(repo.get("full_name", "")).split("/")[-1]) != name)
+    return _candidate_from_repos(items[:3], token)
+
+
+def _candidate_from_repos(repos, token=None):
+    for repo in repos:
         full_name = repo.get("full_name")
         if not full_name:
             continue
@@ -141,6 +157,8 @@ def choose(aur, github):
 
 def resolve(name, token=None):
     normalised = normalise(name)
+    if normalised.endswith("-bin"):
+        normalised = normalised[:-4]
     aur = aur_candidates(normalised, token=token)
     github = github_candidate(normalised, token=token)
     kind, pick, reason = choose(aur, github)

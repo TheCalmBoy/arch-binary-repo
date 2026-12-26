@@ -12,7 +12,7 @@ from pathlib import Path
 import recipe_edits
 
 REPAIRS_NAME = "repairs.toml"
-KINDS = ("option", "makedepends")
+KINDS = ("option", "makedepends", "pytest-ignore")
 VALUE = re.compile(r"[A-Za-z0-9!@._+-]{1,64}")
 HEADER = (
     "# Repairs this repository applies on top of the upstream recipe.\n"
@@ -106,6 +106,10 @@ def apply(folder):
         if kind == "option":
             pkgbuild, changed_build = recipe_edits.add_build_option(pkgbuild, value)
             srcinfo, changed_srcinfo = recipe_edits.add_srcinfo_option(srcinfo, value)
+        elif kind == "pytest-ignore":
+            # check() behaviour only; .SRCINFO carries no such field.
+            pkgbuild, changed_build = recipe_edits.add_pytest_ignore(pkgbuild, value)
+            changed_srcinfo = False
         else:
             pkgbuild, changed_build = recipe_edits.add_makedepend(pkgbuild, value)
             srcinfo, changed_srcinfo = recipe_edits.add_srcinfo_makedepend(srcinfo, value)

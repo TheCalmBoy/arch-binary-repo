@@ -21,6 +21,7 @@ build() {
 
 check() {
   local pytest_options=(
+    --ignore=tests/test_benchmarks.py
     -vv
     --disable-warnings
   )
