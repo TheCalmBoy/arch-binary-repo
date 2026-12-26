@@ -280,7 +280,13 @@ def main():
             output.write(f"packages={','.join(updates)}\n")
     if updates:
         Path("updates.json").write_text(json.dumps(UPDATE_EVIDENCE, ensure_ascii=False), encoding="utf-8")
-    if errors:
+    if errors and updates:
+        # One package refusing its deterministic update must not strand
+        # the verified updates for the others: warn loudly, land those,
+        # and let the refused packages retry next run.
+        for error in errors:
+            print(f"::warning::upstream release check needs attention: {error}")
+    elif errors:
         raise SystemExit("upstream release check needs attention: " + "; ".join(errors))
 
 

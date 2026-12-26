@@ -312,7 +312,16 @@ jobs:
             exit 0
           fi
           echo "branch build passed for #$number at $BUILT_SHA; merging that exact commit"
-          if ! gh pr merge "$number" --repo "$REPO" --squash --delete-branch --match-head-commit "$BUILT_SHA"; then
+          merged=false
+          for attempt in 1 2 3; do
+            if gh pr merge "$number" --repo "$REPO" --squash --delete-branch --match-head-commit "$BUILT_SHA"; then
+              merged=true
+              break
+            fi
+            # Base branch modified by a concurrent merge is transient.
+            sleep $((attempt * 10))
+          done
+          if [[ "$merged" != "true" ]]; then
             gh pr comment "$number" --repo "$REPO" \
               --body "Auto-merge failed at the merge step for the exact built commit. Run: $RUN_URL" || true
             if [[ -n "$issue_number" ]]; then
