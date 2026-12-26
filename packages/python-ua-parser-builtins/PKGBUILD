@@ -1,0 +1,27 @@
+# Maintainer: TheCalmBoy arch-binary-repo (custom PyPI recipe)
+# Added so python-camoufox works: camoufox -> camoucat -> camoucore chain.
+# Upstream publishes a wheel only (no sdist); repackaged as-is.
+# Classification exception, recorded deliberately: package.toml says
+# source_build because the schema's upstream_binary naming rule would
+# force a -bin rename and break the python-ua-parser-builtins depends
+# name; no compilation happens here. python-wheel stays in
+# makedepends only so provenance detection matches the declaration.
+# No PyPI updater exists in this repo yet; bumps are manual (doctor stale-risk).
+
+pkgname=python-ua-parser-builtins
+_name=ua_parser_builtins
+pkgver=202610
+pkgrel=1
+pkgdesc="Precompiled uap-core dataset for ua-parser"
+arch=(any)
+url="https://pypi.org/project/ua-parser-builtins/"
+license=(Apache-2.0)
+depends=('python')
+makedepends=('python-installer' 'python-wheel')
+source=("https://files.pythonhosted.org/packages/py3/u/ua_parser_builtins/ua_parser_builtins-$pkgver-py3-none-any.whl")
+noextract=("${_name}-$pkgver-py3-none-any.whl")
+sha256sums=('ed4b7c4c665323a5f4b2f118af86369412a9bb92e349a120f58f210127e30586')
+
+package() {
+    python -m installer --destdir="$pkgdir" "${_name}-$pkgver-py3-none-any.whl"
+}

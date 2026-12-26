@@ -1,0 +1,5 @@
+pkgbase = "python-ua-parser"
+source = "custom"
+acquisition = "custom"
+build_method = "source_build"
+source_origin = "unknown"

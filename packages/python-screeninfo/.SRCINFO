@@ -1,0 +1,19 @@
+pkgbase = python-screeninfo
+	pkgdesc = Fetch location and size of physical screens
+	pkgver = 0.8.1
+	pkgrel = 1
+	url = https://pypi.org/project/screeninfo/
+	arch = any
+	license = MIT
+	makedepends = python-build
+	makedepends = python-installer
+	makedepends = python-wheel
+	makedepends = python-poetry-core
+	depends = python
+	optdepends = libxinerama: Xinerama backend
+	optdepends = libxrandr: RandR backend
+	optdepends = libdrm: experimental DRM backend
+	source = https://pypi.org/packages/source/s/screeninfo/screeninfo-0.8.1.tar.gz
+	sha256sums = 9983076bcc7e34402a1a9e4d7dabf3729411fd2abb3f3b4be7eba73519cd2ed1
+
+pkgname = python-screeninfo

@@ -1,0 +1,18 @@
+pkgbase = python-camoucat
+	pkgdesc = Anti-detect Firefox launcher (formerly Camoufox) for web scraping
+	pkgver = 0.5.12
+	pkgrel = 1
+	url = https://pypi.org/project/camoucat/
+	arch = any
+	license = MIT
+	makedepends = python-build
+	makedepends = python-installer
+	makedepends = python-wheel
+	makedepends = python-poetry-core
+	depends = python
+	depends = python-camoucore=0.8.3
+	optdepends = python-maxminddb: GeoIP support (camoucat[geoip] extra)
+	source = https://pypi.org/packages/source/c/camoucat/camoucat-0.5.12.tar.gz
+	sha256sums = 673822690c992afcfa8028d62c53ac2a8bb02bf08e0f5f0f90f9fb76d170d105
+
+pkgname = python-camoucat

@@ -7,3 +7,8 @@
 kind = "depends"
 value = "python-playwright"
 reason = "camoufox wraps Playwright's API and imports it at runtime; the upstream recipe declares only python"
+
+[[repair]]
+kind = "depends"
+value = "python-camoucat"
+reason = "camoufox 0.5.11 is a shim importing camoucore.camoufox and Requires-Dist camoucat>=0.5.10; the upstream recipe declares only python, so without this the installed package cannot import. Bare name only: repairs cannot express the >=0.5.10 floor."

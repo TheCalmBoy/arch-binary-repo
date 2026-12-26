@@ -1,0 +1,28 @@
+# Maintainer: TheCalmBoy arch-binary-repo (custom PyPI recipe)
+# Added so python-camoufox works: camoufox -> camoucat -> camoucore chain.
+# No PyPI updater exists in this repo yet; bumps are manual (doctor stale-risk).
+
+pkgname=python-screeninfo
+_name=screeninfo
+pkgver=0.8.1
+pkgrel=1
+pkgdesc="Fetch location and size of physical screens"
+arch=(any)
+url="https://pypi.org/project/screeninfo/"
+license=(MIT)
+depends=('python')
+optdepends=('libxinerama: Xinerama backend' 'libxrandr: RandR backend' 'libdrm: experimental DRM backend')
+makedepends=('python-build' 'python-installer' 'python-wheel' 'python-poetry-core')
+source=("https://pypi.org/packages/source/s/screeninfo/screeninfo-$pkgver.tar.gz")
+sha256sums=('9983076bcc7e34402a1a9e4d7dabf3729411fd2abb3f3b4be7eba73519cd2ed1')
+
+build() {
+    cd "$_name-$pkgver"
+    python -m build --wheel --no-isolation
+}
+
+package() {
+    cd "$_name-$pkgver"
+    python -m installer --destdir="$pkgdir" dist/*.whl
+    install -Dm644 LICENSE.md "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

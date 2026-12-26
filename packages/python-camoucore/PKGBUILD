@@ -1,0 +1,36 @@
+# Maintainer: TheCalmBoy arch-binary-repo (custom PyPI recipe)
+# Added so python-camoufox works: camoufox -> camoucat -> camoucore chain.
+# No PyPI updater exists in this repo yet; bumps are manual (doctor stale-risk).
+# KNOWN RESIDUAL: upstream requires playwright<1.63, but Arch ships
+# python-playwright 1.66.x and this repo's validate gate only allows
+# the bare external name. Declaring <1.63 would make the package
+# uninstallable, so the bound is deliberately relaxed: install and
+# import work, but browser launch against playwright>=1.65 is broken
+# upstream (legacyInterceptor/Juggler) until camoucore raises its
+# ceiling or a pinned playwright is packaged. Do not claim launch
+# works until verified on a real install.
+
+pkgname=python-camoucore
+_name=camoucore
+pkgver=0.8.3
+pkgrel=1
+pkgdesc="Shared core and launchers for the Camoucat and Camouwolf browsers"
+arch=(any)
+url="https://pypi.org/project/camoucore/"
+license=(MIT)
+depends=('python' 'python-requests' 'python-pysocks' 'python-rich' 'python-rich-click' 'python-yaml' 'python-platformdirs' 'python-typing_extensions' 'python-screeninfo' 'python-language-tags' 'python-numpy' 'python-inquirer' 'python-fpgen' 'python-playwright' 'python-ua-parser' 'python-myuri=5.1.1')
+optdepends=('python-maxminddb: GeoIP support (camoucore[geoip] extra)')
+makedepends=('python-build' 'python-installer' 'python-wheel' 'python-setuptools')
+source=("https://pypi.org/packages/source/c/camoucore/camoucore-$pkgver.tar.gz")
+sha256sums=('6ca197e2ec391143d2caa093929bdf680760b9fd5bc6da4b1aaf507ae509119b')
+
+build() {
+    cd "$_name-$pkgver"
+    python -m build --wheel --no-isolation
+}
+
+package() {
+    cd "$_name-$pkgver"
+    python -m installer --destdir="$pkgdir" dist/*.whl
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

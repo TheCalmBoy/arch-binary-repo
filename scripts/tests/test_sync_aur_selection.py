@@ -121,14 +121,15 @@ class FakeUpstreamBumpTests(unittest.TestCase):
                 (upstream / owned).unlink()
             pkgbuild = (upstream / "PKGBUILD").read_text(encoding="utf-8")
             pkgbuild = pkgbuild.replace("pkgver=0.5.11", "pkgver=0.5.12")
-            pkgbuild = pkgbuild.replace("pkgrel=2", "pkgrel=1")
-            pkgbuild = pkgbuild.replace("depends=(python python-playwright)",
+            pkgbuild = pkgbuild.replace("pkgrel=3", "pkgrel=1")
+            pkgbuild = pkgbuild.replace("depends=(python python-playwright python-camoucat)",
                                         "depends=(python)")
             (upstream / "PKGBUILD").write_text(pkgbuild, encoding="utf-8")
             srcinfo = (upstream / ".SRCINFO").read_text(encoding="utf-8")
             srcinfo = srcinfo.replace("pkgver = 0.5.11", "pkgver = 0.5.12")
-            srcinfo = srcinfo.replace("pkgrel = 2", "pkgrel = 1")
+            srcinfo = srcinfo.replace("pkgrel = 3", "pkgrel = 1")
             srcinfo = srcinfo.replace("\tdepends = python-playwright\n", "")
+            srcinfo = srcinfo.replace("\tdepends = python-camoucat\n", "")
             srcinfo = srcinfo.replace("camoufox-0.5.11", "camoufox-0.5.12")
             (upstream / ".SRCINFO").write_text(srcinfo, encoding="utf-8")
 
@@ -137,6 +138,7 @@ class FakeUpstreamBumpTests(unittest.TestCase):
             self.assertIn("pkgver=0.5.12", pkgbuild)
             self.assertIn("pkgrel=2", pkgbuild)
             self.assertIn("python-playwright", pkgbuild)
+            self.assertIn("python-camoucat", pkgbuild)
             self.assertIn("\tdepends = python-playwright",
                           (local / ".SRCINFO").read_text(encoding="utf-8"))
             self.assertFalse(self.sync(local, upstream))

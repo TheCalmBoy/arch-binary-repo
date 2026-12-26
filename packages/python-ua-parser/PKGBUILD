@@ -1,0 +1,27 @@
+# Maintainer: TheCalmBoy arch-binary-repo (custom PyPI recipe)
+# Added so python-camoufox works: camoufox -> camoucat -> camoucore chain.
+# No PyPI updater exists in this repo yet; bumps are manual (doctor stale-risk).
+
+pkgname=python-ua-parser
+_name=ua_parser
+pkgver=1.0.2
+pkgrel=1
+pkgdesc="User agent string parser"
+arch=(any)
+url="https://pypi.org/project/ua-parser/"
+license=(Apache-2.0)
+depends=('python' 'python-ua-parser-builtins' 'python-yaml')
+makedepends=('python-build' 'python-installer' 'python-wheel' 'python-setuptools' 'python-yaml')
+source=("https://pypi.org/packages/source/u/ua_parser/ua_parser-$pkgver.tar.gz")
+sha256sums=('bab404ad42fb37f943107da2f6003ffc79724d11cc95076a7a539513371779da')
+
+build() {
+    cd "$_name-$pkgver"
+    python -m build --wheel --no-isolation
+}
+
+package() {
+    cd "$_name-$pkgver"
+    python -m installer --destdir="$pkgdir" dist/*.whl
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

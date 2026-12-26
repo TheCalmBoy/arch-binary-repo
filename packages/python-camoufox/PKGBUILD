@@ -3,30 +3,33 @@
 pkgname=python-camoufox
 _name=camoufox
 pkgver=0.5.11
-pkgrel=2
+pkgrel=3
 pkgdesc="Wraps around Playwright's API to help automatically generate & inject unique device characteristics (OS, CPU info, navigator, fonts, headers, screen dimensions, viewport size, WebGL, addons, etc.) into Camoufox."
 arch=(any)
 url="https://pypi.org/project/camoufox/"
 license=(MIT)
 # Upstream 0.5.11 is a deprecation shim: camoufox/__init__.py imports
 # camoucore.camoufox and its metadata Requires-Dist camoucat>=0.5.10.
-# There is no python-camoucat package in this repo (or Arch), so this
-# package cannot work as shipped; python-playwright is the only real
-# dependency that exists. No check() gate: one broken package must not
-# wedge publishing for the whole repo. Real fix (maintainer choice):
-# add a python-camoucat package and depend on it, or drop this package.
-depends=(python python-playwright)
+# python-camoucat (custom recipe in this repo, depends on the exact
+# python-camoucore it pins) now provides that chain, so this package
+# installs and imports again (browser launch still blocked by
+# camoucore's playwright<1.63 ceiling vs Arch 1.66 -- see
+# python-camoucore/PKGBUILD). Both depends entries are repairs (see repairs.toml) so
+# AUR refreshes re-apply them; repairs are bare names, so the
+# camoucat>=0.5.10 floor is not machine-checked -- bump camoucat
+# manually when camoufox moves.
+depends=(python python-playwright python-camoucat)
 makedepends=(python-build python-installer python-wheel python-poetry)
 source=("https://pypi.org/packages/source/${_name:0:1}/$_name/$_name-$pkgver.tar.gz")
 sha256sums=('e041e9fd9528a03523ed1a51f63920e9abed0ab3e9241b734567d98de9e93449')
 
 build() {
-    cd $_name-$pkgver
+    cd "$_name-$pkgver"
     python -m build --wheel --no-isolation
 }
 
 
 package() {
-    cd $_name-$pkgver
+    cd "$_name-$pkgver"
     python -m installer --destdir="$pkgdir" dist/*.whl
 }

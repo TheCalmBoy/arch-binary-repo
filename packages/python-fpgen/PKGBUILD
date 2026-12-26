@@ -1,0 +1,27 @@
+# Maintainer: TheCalmBoy arch-binary-repo (custom PyPI recipe)
+# Added so python-camoufox works: camoufox -> camoucat -> camoucore chain.
+# No PyPI updater exists in this repo yet; bumps are manual (doctor stale-risk).
+
+pkgname=python-fpgen
+_name=fpgen
+pkgver=1.3.0
+pkgrel=1
+pkgdesc="Browser fingerprint generation library"
+arch=(any)
+url="https://pypi.org/project/fpgen/"
+license=(Apache-2.0)
+depends=('python' 'python-click' 'python-httpx' 'python-indexed-zstd' 'python-numpy' 'python-orjson' 'python-zstandard')
+makedepends=('python-build' 'python-installer' 'python-wheel' 'python-poetry-core')
+source=("https://pypi.org/packages/source/f/fpgen/fpgen-$pkgver.tar.gz")
+sha256sums=('017cc15eaf373ecc04104bc8e3d417d4a248a9c3c3e93716f94ac5eb642a534c')
+
+build() {
+    cd "$_name-$pkgver"
+    python -m build --wheel --no-isolation
+}
+
+package() {
+    cd "$_name-$pkgver"
+    python -m installer --destdir="$pkgdir" dist/*.whl
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -1,0 +1,27 @@
+# Maintainer: TheCalmBoy arch-binary-repo (custom PyPI recipe)
+# Added so python-camoufox works: camoufox -> camoucat -> camoucore chain.
+# No PyPI updater exists in this repo yet; bumps are manual (doctor stale-risk).
+
+pkgname=python-language-tags
+_name=language_tags
+pkgver=1.3.2
+pkgrel=1
+pkgdesc="Validate and look up BCP 47 language tags"
+arch=(any)
+url="https://pypi.org/project/language-tags/"
+license=(MIT)
+depends=('python')
+makedepends=('python-build' 'python-installer' 'python-wheel' 'python-hatchling' 'python-hatch-fancy-pypi-readme')
+source=("https://pypi.org/packages/source/l/language_tags/language_tags-$pkgver.tar.gz")
+sha256sums=('fdce91ca2f770710853b3f413205042225e8e64108e6fdb101677d32bab11814')
+
+build() {
+    cd "$_name-$pkgver"
+    python -m build --wheel --no-isolation
+}
+
+package() {
+    cd "$_name-$pkgver"
+    python -m installer --destdir="$pkgdir" dist/*.whl
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

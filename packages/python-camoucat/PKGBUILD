@@ -1,0 +1,28 @@
+# Maintainer: TheCalmBoy arch-binary-repo (custom PyPI recipe)
+# Added so python-camoufox works: camoufox -> camoucat -> camoucore chain.
+# No PyPI updater exists in this repo yet; bumps are manual (doctor stale-risk).
+
+pkgname=python-camoucat
+_name=camoucat
+pkgver=0.5.12
+pkgrel=1
+pkgdesc="Anti-detect Firefox launcher (formerly Camoufox) for web scraping"
+arch=(any)
+url="https://pypi.org/project/camoucat/"
+license=(MIT)
+depends=('python' 'python-camoucore=0.8.3')
+optdepends=('python-maxminddb: GeoIP support (camoucat[geoip] extra)')
+makedepends=('python-build' 'python-installer' 'python-wheel' 'python-poetry-core')
+source=("https://pypi.org/packages/source/c/camoucat/camoucat-$pkgver.tar.gz")
+sha256sums=('673822690c992afcfa8028d62c53ac2a8bb02bf08e0f5f0f90f9fb76d170d105')
+
+build() {
+    cd "$_name-$pkgver"
+    python -m build --wheel --no-isolation
+}
+
+package() {
+    cd "$_name-$pkgver"
+    python -m installer --destdir="$pkgdir" dist/*.whl
+    install -Dm644 camoucat/LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

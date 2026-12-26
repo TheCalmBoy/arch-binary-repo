@@ -1,0 +1,17 @@
+pkgbase = python-language-tags
+	pkgdesc = Validate and look up BCP 47 language tags
+	pkgver = 1.3.2
+	pkgrel = 1
+	url = https://pypi.org/project/language-tags/
+	arch = any
+	license = MIT
+	makedepends = python-build
+	makedepends = python-installer
+	makedepends = python-wheel
+	makedepends = python-hatchling
+	makedepends = python-hatch-fancy-pypi-readme
+	depends = python
+	source = https://pypi.org/packages/source/l/language_tags/language_tags-1.3.2.tar.gz
+	sha256sums = fdce91ca2f770710853b3f413205042225e8e64108e6fdb101677d32bab11814
+
+pkgname = python-language-tags

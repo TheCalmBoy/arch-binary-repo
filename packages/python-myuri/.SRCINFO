@@ -1,0 +1,17 @@
+pkgbase = python-myuri
+	pkgdesc = Human-like cursor movement for browser automation
+	pkgver = 5.1.1
+	pkgrel = 1
+	url = https://pypi.org/project/myuri/
+	arch = any
+	license = LGPL-3.0-or-later
+	makedepends = python-build
+	makedepends = python-installer
+	makedepends = python-wheel
+	makedepends = python-hatchling
+	depends = python
+	depends = python-cursory>=2.1.0
+	source = https://pypi.org/packages/source/m/myuri/myuri-5.1.1.tar.gz
+	sha256sums = fb54d60589f9aaa8a544c6bb386375b5150eab19343a35dc1dd0366e390334e0
+
+pkgname = python-myuri

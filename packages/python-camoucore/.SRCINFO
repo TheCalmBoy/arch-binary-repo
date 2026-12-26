@@ -1,0 +1,32 @@
+pkgbase = python-camoucore
+	pkgdesc = Shared core and launchers for the Camoucat and Camouwolf browsers
+	pkgver = 0.8.3
+	pkgrel = 1
+	url = https://pypi.org/project/camoucore/
+	arch = any
+	license = MIT
+	makedepends = python-build
+	makedepends = python-installer
+	makedepends = python-wheel
+	makedepends = python-setuptools
+	depends = python
+	depends = python-requests
+	depends = python-pysocks
+	depends = python-rich
+	depends = python-rich-click
+	depends = python-yaml
+	depends = python-platformdirs
+	depends = python-typing_extensions
+	depends = python-screeninfo
+	depends = python-language-tags
+	depends = python-numpy
+	depends = python-inquirer
+	depends = python-fpgen
+	depends = python-playwright
+	depends = python-ua-parser
+	depends = python-myuri=5.1.1
+	optdepends = python-maxminddb: GeoIP support (camoucore[geoip] extra)
+	source = https://pypi.org/packages/source/c/camoucore/camoucore-0.8.3.tar.gz
+	sha256sums = 6ca197e2ec391143d2caa093929bdf680760b9fd5bc6da4b1aaf507ae509119b
+
+pkgname = python-camoucore

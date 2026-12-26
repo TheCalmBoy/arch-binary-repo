@@ -1,0 +1,27 @@
+# Maintainer: TheCalmBoy arch-binary-repo (custom PyPI recipe)
+# Added so python-camoufox works: camoufox -> camoucat -> camoucore chain.
+# No PyPI updater exists in this repo yet; bumps are manual (doctor stale-risk).
+
+pkgname=python-cursory
+_name=cursory
+pkgver=2.1.0
+pkgrel=1
+pkgdesc="Cursor movement trajectory generation"
+arch=(any)
+url="https://pypi.org/project/cursory/"
+license=(LGPL-3.0-or-later)
+depends=('python' 'python-numpy')
+makedepends=('python-build' 'python-installer' 'python-wheel' 'python-setuptools')
+source=("https://pypi.org/packages/source/c/cursory/cursory-$pkgver.tar.gz")
+sha256sums=('1de26d373fc3f844b383a97e5a472f433c9878b3c934aa804146803e4c26686f')
+
+build() {
+    cd "$_name-$pkgver"
+    python -m build --wheel --no-isolation
+}
+
+package() {
+    cd "$_name-$pkgver"
+    python -m installer --destdir="$pkgdir" dist/*.whl
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
