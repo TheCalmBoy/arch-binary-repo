@@ -1,0 +1,10 @@
+src/
+pkg/
+*.tar.gz
+*.tar.zst
+*.png
+LICENSE
+!package.toml
+!RATIONALE.md
+!repairs.toml
+!.snapshot.sha256

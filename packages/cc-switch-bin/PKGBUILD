@@ -1,0 +1,24 @@
+# Maintainer: czyt <czytcn@gmail.com>
+pkgname=cc-switch-bin
+pkgver=4.0.63
+pkgrel=1
+pkgdesc="A cross-platform desktop All-in-One assistant tool for Claude Code, Codex & Gemini CLI."
+arch=('x86_64')
+url="https://github.com/farion1231/cc-switch"
+license=('mit')
+depends=('libayatana-appindicator' 'webkit2gtk-4.1' 'gtk3')
+provides=('cc-switch')
+conflicts=('cc-switch')
+options=('!strip' '!debug')
+source=("CC-Switch-v${pkgver}-Linux-x86_64.deb::https://github.com/farion1231/cc-switch/releases/download/v${pkgver}/CC-Switch-v${pkgver}-Linux-x86_64.deb")
+sha256sums=('c456340c093a58ddd4544d8b449fc82c79267d306bbfff5bbfacd9bbd95aa3b8')
+
+package() {
+    local _debfile="CC-Switch-v${pkgver}-Linux-x86_64.deb"
+
+    # Extract the deb package
+    ar p "${srcdir}/${_debfile}" data.tar.gz | tar xz -C "${pkgdir}"
+
+    # Fix permissions
+    chmod -R u=rwX,go=rX "${pkgdir}"
+}
