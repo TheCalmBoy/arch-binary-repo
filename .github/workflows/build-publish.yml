@@ -259,7 +259,9 @@ jobs:
       cancel-in-progress: false
     permissions:
       actions: write
-      contents: read
+      # contents: write is required for the merge itself; with read the
+      # gate passes and GraphQL then refuses mergePullRequest.
+      contents: write
       issues: write
       pull-requests: write
     steps:
