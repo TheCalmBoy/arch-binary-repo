@@ -88,7 +88,7 @@ pacman -Si myrepo/<package>  # details for one package
 | python-cursory | 2.1.0-1 | Cursor trajectory generation (python-myuri dependency); custom PyPI recipe, manual bumps (stale risk) |
 | python-fastuuid | 0.14.0-3 | Python bindings to Rust's UUID library |
 | python-fpgen | 1.3.0-1 | Browser fingerprint generation (python-camoucore dependency); custom PyPI recipe, manual bumps (stale risk) |
-| python-inquirer | 3.4.1-1 | Interactive CLI prompts (python-camoucore dependency), from AUR |
+| python-inquirer | 3.4.1-1 | Interactive CLI prompts (python-camoucore dependency); custom PyPI recipe, manual bumps (stale risk) |
 | python-language-tags | 1.3.2-1 | BCP 47 language tags (python-camoucore dependency); custom PyPI recipe, manual bumps (stale risk) |
 | python-myuri | 5.1.1-1 | Human-like cursor movement (python-camoucore dependency, exact pin); custom PyPI recipe, manual bumps (stale risk) |
 | python-playwright-captcha | 0.1.6-1 | Captcha solving for Playwright-based frameworks |
