@@ -14,6 +14,24 @@ from pathlib import Path
 
 PACKAGE_SUFFIX = ".pkg.tar.zst"
 
+# (pkgname, version) pairs that can never be installed, with the reason
+# recorded at the entry. Never counted as a retained fallback.
+KNOWN_UNINSTALLABLE = {
+    # depends on javascriptcoregtk-4.1, a package Arch does not have
+    # (webkit2gtk-4.1 provides the library); fixed in 1.2.3-29.
+    ("omniroute-rust-gui", "1.2.3-27"),
+    ("omniroute-rust-gui", "1.2.3-28"),
+}
+
+# Previous installable versions kept per package, beyond the current.
+KEEP_PREVIOUS = {
+    "omniroute-rust": 2,
+    "omniroute-rust-gui": 2,
+}
+DEFAULT_KEEP_PREVIOUS = 1
+
+
+
 
 def parse_package_filename(name):
     base = name[: -len(".sig")] if name.endswith(".sig") else name
@@ -86,13 +104,17 @@ def vercmp(a, b):
     return _rpmvercmp(pkgrel_a, pkgrel_b)
 
 
-def assets_to_prune(asset_names, current_filenames):
+def assets_to_prune(asset_names, current_filenames,
+                    known_uninstallable=KNOWN_UNINSTALLABLE,
+                    keep_previous=KEEP_PREVIOUS):
     current_names = {Path(name).name for name in current_filenames}
     current_keys = set()
+    current_versions = {}
     for name in current_names:
         parsed = parse_package_filename(name)
         if parsed:
             current_keys.add((parsed[0], parsed[2]))
+            current_versions.setdefault((parsed[0], parsed[2]), set()).add(parsed[1])
     if not current_keys:
         raise ValueError("no current packages given; refusing to prune")
 
@@ -108,8 +130,22 @@ def assets_to_prune(asset_names, current_filenames):
         if key not in current_keys:
             kept_versions[key] = set()
             continue
-        ordered = sorted(versions, key=_VersionKey, reverse=True)
-        kept_versions[key] = set(ordered[:2])
+        pkgname = key[0]
+        current = current_versions.get(key, set())
+        # The database current is never pruned, even if it is known
+        # uninstallable: synced clients still resolve to it until the
+        # publish that supersedes it. It does not count as a fallback.
+        kept = set(current)
+        keep = keep_previous.get(pkgname, DEFAULT_KEEP_PREVIOUS)
+        ordered = sorted(versions - current, key=_VersionKey, reverse=True)
+        for version in ordered:
+            if keep <= 0:
+                break
+            if (pkgname, version) in known_uninstallable:
+                continue
+            kept.add(version)
+            keep -= 1
+        kept_versions[key] = kept
 
     prune = []
     for name in asset_names:

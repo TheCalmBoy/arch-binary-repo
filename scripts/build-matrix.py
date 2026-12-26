@@ -50,6 +50,10 @@ def main():
         raise SystemExit("usage: build-matrix.py BASE_URL [FORCE]")
     base_url = sys.argv[1]
     force = len(sys.argv) > 2 and sys.argv[2].lower() == "true"
+    mismatch = build_gate.paired_recipe_mismatch()
+    if mismatch:
+        print(f"build-matrix.py: {mismatch}", file=sys.stderr)
+        raise SystemExit(2)
     try:
         catalog_entries = catalog_module.catalog()
         allowlist = catalog_allowlist.load_catalog(ROOT)

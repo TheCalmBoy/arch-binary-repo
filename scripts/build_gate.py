@@ -8,6 +8,7 @@ inherits: `package.toml` describes release tracking, and `RATIONALE.md` records
 why the recipe looks the way it does. Editing a reason must not force a rebuild.
 """
 import hashlib
+import re
 import sys
 import json
 import time
@@ -106,3 +107,37 @@ def needs_build(pkgbase, base_url, force=False, entries=None):
         if latest is not None and not all(item.get("version") == latest for item in current):
             return True, "AUR version changed"
     return False, "unchanged"
+
+
+# omniroute-rust-gui exact-pins omniroute-rust=$pkgver-$pkgrel, so the
+# two recipes are one release unit: same pkgver, pkgrel and source
+# commit, always. A one-sided bump would publish a gateway the current
+# GUI cannot be installed with (or a GUI pinning a gateway that does
+# not exist), so the catalog refuses to build anything until the pair
+# matches again.
+PAIRED_RECIPES = ("omniroute-rust", "omniroute-rust-gui")
+
+
+def _recipe_fields(folder):
+    text = (folder / "PKGBUILD").read_text(encoding="utf-8")
+    fields = {}
+    for key in ("pkgver", "pkgrel", "_commit"):
+        match = re.search(rf"^{key}=([^\s#]+)", text, re.MULTILINE)
+        fields[key] = match.group(1).strip("'\"") if match else ""
+    return fields
+
+
+def paired_recipe_mismatch(root=None):
+    """None when the exact-pinned pair matches, else a human reason."""
+    root = Path(root) if root is not None else ROOT
+    fields = {name: _recipe_fields(root / "packages" / name)
+              for name in PAIRED_RECIPES}
+    first, second = (fields[name] for name in PAIRED_RECIPES)
+    if first == second and all(first.values()):
+        return None
+    detail = ", ".join(
+        f"{name} {f['pkgver']}-{f['pkgrel']} @{f['_commit'][:12] or '?'}"
+        for name, f in fields.items())
+    return ("exact-pinned pair recipes do not match "
+            f"({detail}); bump both to the same pkgver-pkgrel and "
+            "source commit in one change")

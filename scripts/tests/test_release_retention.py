@@ -41,10 +41,9 @@ class RetentionTests(unittest.TestCase):
             pkg("omniroute-rust-gui", "1.2.3-22"), pkg("omniroute-rust-gui", "1.2.3-22") + ".sig",
             pkg("omniroute-rust-gui", "1.2.3-23"), pkg("omniroute-rust-gui", "1.2.3-23") + ".sig",
         ]
-        self.assertEqual(
-            assets_to_prune(assets, current),
-            [pkg("omniroute-rust", "1.2.3-21"), pkg("omniroute-rust", "1.2.3-21") + ".sig"],
-        )
+        # The exact-pinned omni pair keeps two previous versions, so
+        # nothing here is pruned yet.
+        self.assertEqual(assets_to_prune(assets, current), [])
 
     def test_removed_package_is_pruned_and_unchanged_package_kept(self):
         current = [pkg("pacz-bin", "0.3.1-1")]
@@ -56,6 +55,51 @@ class RetentionTests(unittest.TestCase):
             assets_to_prune(assets, current),
             [pkg("gone-bin", "1.0-1"), pkg("gone-bin", "1.0-1") + ".sig"],
         )
+
+    def test_uninstallable_n_minus_1_never_counts_as_the_fallback(self):
+        # GUI -28 cannot be installed (nonexistent javascriptcoregtk-4.1
+        # dep); publishing -30 must keep installable -29, prune -28,
+        # and not let -28 consume the fallback slot.
+        current = [pkg("omniroute-rust", "1.2.3-30"), pkg("omniroute-rust-gui", "1.2.3-30")]
+        assets = [
+            pkg("omniroute-rust", "1.2.3-27"), pkg("omniroute-rust", "1.2.3-28"),
+            pkg("omniroute-rust", "1.2.3-30"),
+            pkg("omniroute-rust-gui", "1.2.3-28"),
+            pkg("omniroute-rust-gui", "1.2.3-28") + ".sig",
+            pkg("omniroute-rust-gui", "1.2.3-29"),
+            pkg("omniroute-rust-gui", "1.2.3-30"),
+        ]
+        self.assertEqual(
+            assets_to_prune(assets, current),
+            [pkg("omniroute-rust-gui", "1.2.3-28"),
+             pkg("omniroute-rust-gui", "1.2.3-28") + ".sig"],
+        )
+
+    def test_rollback_pair_survives_and_older_pair_is_pruned(self):
+        current = [pkg("omniroute-rust", "1.2.3-32"), pkg("omniroute-rust-gui", "1.2.3-32")]
+        assets = [pkg(name, f"1.2.3-{rel}")
+                  for rel in (29, 30, 31, 32)
+                  for name in ("omniroute-rust", "omniroute-rust-gui")]
+        self.assertEqual(
+            sorted(assets_to_prune(assets, current)),
+            [pkg("omniroute-rust", "1.2.3-29"),
+             pkg("omniroute-rust-gui", "1.2.3-29")],
+        )
+
+    def test_uninstallable_current_is_kept_until_superseded(self):
+        # The database still points at the bad current, so its asset
+        # stays; the installable predecessors are kept as fallback.
+        current = [pkg("omniroute-rust-gui", "1.2.3-28")]
+        assets = [pkg("omniroute-rust-gui", f"1.2.3-{rel}") for rel in (26, 27, 28)]
+        # -27 is also known-uninstallable and pruned; -26 is the
+        # installable fallback and stays.
+        self.assertEqual(assets_to_prune(assets, current),
+                         [pkg("omniroute-rust-gui", "1.2.3-27")])
+
+    def test_other_packages_keep_one_previous(self):
+        current = [pkg("pacz-bin", "0.3.1-3")]
+        assets = [pkg("pacz-bin", f"0.3.1-{rel}") for rel in (1, 2, 3)]
+        self.assertEqual(assets_to_prune(assets, current), [pkg("pacz-bin", "0.3.1-1")])
 
     def test_refuses_without_current_packages(self):
         with self.assertRaises(ValueError):
